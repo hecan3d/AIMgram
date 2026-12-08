@@ -1143,6 +1143,7 @@ int TgInit(void)
                 tg_sessions_dir(sdir, MAX_PATH);
                 _snprintf(dst, sizeof(dst), "%s\\account1.session", sdir);
                 CopyFileA(sessA, dst, FALSE);
+                DeleteFileA(sessA);
                 lstrcpyA(curSess, "account1.session");
                 tg_session_set_current(curSess);
                 lstrcpyA(sessA, dst);
