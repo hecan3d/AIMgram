@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <windows.h>
 
 struct Ent {
     int type;
@@ -747,3 +748,135 @@ int tg_login_password(TgClient* c, const char* sessfile, int api_id, const char*
     return 0;
 }
 
+
+/* ---------------- session store ---------------- */
+
+void tg_sessions_dir(char* out, int cap)
+{
+    char d[MAX_PATH];
+    GetModuleFileNameA(NULL, d, MAX_PATH);
+    {
+        char* p = strrchr(d, '\\');
+        if (p) p[1] = 0;
+    }
+    strncat(d, "sessions", MAX_PATH - strlen(d) - 1);
+    CreateDirectoryA(d, NULL);
+    strncpy(out, d, cap - 1);
+    out[cap - 1] = 0;
+}
+
+void tg_session_path(const char* file, char* out, int cap)
+{
+    char d[MAX_PATH];
+    tg_sessions_dir(d, MAX_PATH);
+    _snprintf(out, cap - 1, "%s\\%s", d, file);
+    out[cap - 1] = 0;
+}
+
+static void ini_path(char* out, int cap)
+{
+    char d[MAX_PATH];
+    GetModuleFileNameA(NULL, d, MAX_PATH);
+    {
+        char* p = strrchr(d, '\\');
+        if (p) p[1] = 0;
+    }
+    strncat(d, "aimtg.ini", MAX_PATH - strlen(d) - 1);
+    strncpy(out, d, cap - 1);
+    out[cap - 1] = 0;
+}
+
+int tg_sessions_scan(TgSessionMeta* out, int max)
+{
+    char dir[MAX_PATH], pat[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    int n = 0;
+
+    tg_sessions_dir(dir, MAX_PATH);
+    _snprintf(pat, sizeof(pat), "%s\\*.session", dir);
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        char full[MAX_PATH], meta[MAX_PATH];
+        char* dot;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (n >= max) break;
+        memset(&out[n], 0, sizeof(out[n]));
+        strncpy(out[n].file, fd.cFileName, sizeof(out[n].file) - 1);
+        _snprintf(meta, sizeof(meta), "%s\\%s", dir, fd.cFileName);
+        strncpy(full, meta, sizeof(full) - 1);
+        full[sizeof(full) - 1] = 0;
+        dot = strrchr(full, '.');
+        if (dot) lstrcpyA(dot, ".ini");
+        GetPrivateProfileStringA("account", "phone", "", out[n].phone, sizeof(out[n].phone), full);
+        GetPrivateProfileStringA("account", "name", "", out[n].name, sizeof(out[n].name), full);
+        GetPrivateProfileStringA("account", "username", "", out[n].username, sizeof(out[n].username), full);
+        out[n].api_id = GetPrivateProfileIntA("account", "api_id", 0, full);
+        n++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return n;
+}
+
+int tg_session_save_meta(const char* file, const char* phone, const char* name,
+                         const char* username, int api_id)
+{
+    char dir[MAX_PATH], meta[MAX_PATH];
+    char num[16];
+    tg_sessions_dir(dir, MAX_PATH);
+    _snprintf(meta, sizeof(meta), "%s\\%s", dir, file);
+    {
+        char* dot = strrchr(meta, '.');
+        if (dot) lstrcpyA(dot, ".ini");
+    }
+    WritePrivateProfileStringA("account", "phone", phone, meta);
+    WritePrivateProfileStringA("account", "name", name, meta);
+    WritePrivateProfileStringA("account", "username", username, meta);
+    wsprintfA(num, "%d", api_id);
+    WritePrivateProfileStringA("account", "api_id", num, meta);
+    return 0;
+}
+
+void tg_session_set_current(const char* file)
+{
+    char ini[MAX_PATH];
+    ini_path(ini, MAX_PATH);
+    WritePrivateProfileStringA("telegram", "current", file, ini);
+}
+
+int tg_session_get_current(char* out, int cap)
+{
+    char ini[MAX_PATH];
+    ini_path(ini, MAX_PATH);
+    GetPrivateProfileStringA("telegram", "current", "", out, cap, ini);
+    return out[0] ? 1 : 0;
+}
+
+int tg_session_delete(const char* file)
+{
+    char dir[MAX_PATH], full[MAX_PATH], meta[MAX_PATH];
+    tg_sessions_dir(dir, MAX_PATH);
+    _snprintf(full, sizeof(full), "%s\\%s", dir, file);
+    strncpy(meta, full, sizeof(meta) - 1);
+    meta[sizeof(meta) - 1] = 0;
+    {
+        char* dot = strrchr(meta, '.');
+        if (dot) lstrcpyA(dot, ".ini");
+    }
+    DeleteFileA(full);
+    DeleteFileA(meta);
+    return 0;
+}
+void tg_session_update_name(const char* file, const char* name, const char* username)
+{
+    char dir[MAX_PATH], meta[MAX_PATH];
+    tg_sessions_dir(dir, MAX_PATH);
+    _snprintf(meta, sizeof(meta), "%s\\%s", dir, file);
+    {
+        char* dot = strrchr(meta, '.');
+        if (dot) lstrcpyA(dot, ".ini");
+    }
+    WritePrivateProfileStringA("account", "name", name, meta);
+    WritePrivateProfileStringA("account", "username", username, meta);
+}

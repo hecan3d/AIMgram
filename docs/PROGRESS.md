@@ -59,7 +59,7 @@ aimtg/
     accent press, Fluent rounded with hover outline. Buttons, toolbar and tabs share the style.
 17. In-app login: Sign On -> auth.sendCode -> code -> auth.signIn -> 2FA SRP -> session saved,
     ini updated, Buddy List auto-opens. Login window state machine updates labels/hints.
-    (Single-account for now; multi-session list is next.)
+    Multi-account: sessions stored in sessions\\<phone>.session + .ini metadata, current session in aimtg.ini, Sign On screen lists saved accounts with Use/Delete, switching restarts the client.
 15. Time skew handling: on bad_msg_notification the client learns server time from the
     response msg_id, resets seq/last_msg_id and retries; corrected offset is saved.
     Verified on the old Vista laptop with a broken CMOS clock.

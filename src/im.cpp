@@ -607,20 +607,27 @@ void DestroyAllIm(void)
 
 static int g_loginState = 0;
 static char g_codeHash[256];
+static char g_loginFile[64];
+static char g_loginPhone[40];
+static int  g_loginApiId = 0;
 static TgClient g_loginTg;
+static TgSessionMeta g_sessions[64];
+static int g_nSessions = 0;
 
-static void LoginSessPath(char* out, int cap)
+static void LoginSessPath(const char* phone, char* out, int cap)
 {
-    WCHAR d[MAX_PATH];
-    WCHAR* p;
-    char a[MAX_PATH];
-    GetModuleFileNameW(NULL, d, MAX_PATH);
-    p = wcsrchr(d, L'\\');
-    if (p) p[1] = 0;
-    WideCharToMultiByte(CP_ACP, 0, d, -1, a, MAX_PATH, NULL, NULL);
-    strncpy(out, a, cap - 1);
-    out[cap - 1] = 0;
-    strncat(out, "login.session", cap - strlen(out) - 1);
+    char dir[MAX_PATH];
+    char digits[64];
+    int i = 0, j = 0;
+    tg_sessions_dir(dir, MAX_PATH);
+    while (phone[i] && j < 60) {
+        if (phone[i] >= '0' && phone[i] <= '9') digits[j++] = phone[i];
+        i++;
+    }
+    digits[j] = 0;
+    if (!j) lstrcpyA(digits, "account");
+    _snprintf(g_loginFile, sizeof(g_loginFile), "%s.session", digits);
+    _snprintf(out, cap, "%s\\%s", dir, g_loginFile);
 }
 
 static void LoginCachePathW(WCHAR* out, int cap)
@@ -641,22 +648,34 @@ static void LoginErr(HWND hwnd, const WCHAR* title, const char* err)
     MessageBoxW(hwnd, w, title, MB_OK | MB_ICONWARNING);
 }
 
+static void AppRestart(void)
+{
+    WCHAR exe[MAX_PATH];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    ExitProcess(0);
+}
+
 static void LoginDone(HWND hwnd)
 {
     WCHAR cache[MAX_PATH];
+    (void)hwnd;
     tg_close(&g_loginTg);
     LoginCachePathW(cache, MAX_PATH);
     DeleteFileW(cache);
-    if (g_hMain) DestroyWindow(g_hMain);
-    TgShutdown();
-    DestroyWindow(hwnd);
-    if (!TgInit()) {
-        WCHAR st[300];
-        lstrcpynW(st, g_tgStatus[0] ? g_tgStatus : L"Login OK, but session init failed", 300);
-        MessageBoxW(NULL, st, L"AIMgram", MB_OK | MB_ICONWARNING);
-        return;
+    if (g_loginFile[0]) {
+        tg_session_set_current(g_loginFile);
+        tg_session_save_meta(g_loginFile, g_loginPhone, "", "", g_loginApiId);
     }
-    CreateMainWindow();
+    AppRestart();
 }
 
 static void LoginSignOn(HWND hwnd)
@@ -674,7 +693,7 @@ static void LoginSignOn(HWND hwnd)
     WideCharToMultiByte(CP_UTF8, 0, apihash, -1, a_hash, sizeof(a_hash), NULL, NULL);
     WideCharToMultiByte(CP_UTF8, 0, phone, -1, a_phone, sizeof(a_phone), NULL, NULL);
     api_id = atoi(a_id);
-    LoginSessPath(sess, MAX_PATH);
+    LoginSessPath(a_phone, sess, MAX_PATH);
 
     if (g_loginState == 0) {
         WCHAR ini[MAX_PATH], d[MAX_PATH], v[16];
@@ -698,6 +717,9 @@ static void LoginSignOn(HWND hwnd)
         WritePrivateProfileStringW(L"telegram", L"api_hash", apiid, ini);
         WritePrivateProfileStringW(L"telegram", L"api_hash", apihash, ini);
 
+        strncpy(g_loginPhone, a_phone, sizeof(g_loginPhone) - 1);
+        g_loginPhone[sizeof(g_loginPhone) - 1] = 0;
+        g_loginApiId = api_id;
         SetDlgItemTextW(hwnd, IDC_HINT, L"Connecting to Telegram...");
         UpdateWindow(hwnd);
         if (tg_login_send(&g_loginTg, sess, api_id, a_hash, a_phone,
@@ -761,6 +783,56 @@ static void LoginDemo(HWND hwnd)
     DestroyWindow(hwnd);
 }
 
+
+static void LoginFillSessions(HWND hwnd)
+{
+    HWND lb = GetDlgItem(hwnd, IDC_SESSIONS);
+    int i;
+    if (!lb) return;
+    SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+    g_nSessions = tg_sessions_scan(g_sessions, 64);
+    for (i = 0; i < g_nSessions; i++) {
+        WCHAR w[300], nm[128], ph[64];
+        if (g_sessions[i].name[0])
+            MultiByteToWideChar(CP_UTF8, 0, g_sessions[i].name, -1, nm, 128);
+        else
+            MultiByteToWideChar(CP_UTF8, 0, g_sessions[i].file, -1, nm, 128);
+        nm[127] = 0;
+        if (g_sessions[i].phone[0]) {
+            MultiByteToWideChar(CP_UTF8, 0, g_sessions[i].phone, -1, ph, 64);
+            ph[63] = 0;
+            wsprintfW(w, L"%s  (%s)", nm, ph);
+        } else {
+            lstrcpynW(w, nm, 300);
+        }
+        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)w);
+    }
+    if (g_nSessions > 0) SendMessageW(lb, LB_SETCURSEL, 0, 0);
+}
+
+static void LoginUseSession(HWND hwnd)
+{
+    HWND lb = GetDlgItem(hwnd, IDC_SESSIONS);
+    int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
+    WCHAR st[300];
+    if (sel < 0 || sel >= g_nSessions) return;
+    tg_session_set_current(g_sessions[sel].file);
+    AppRestart();
+}
+
+static void LoginDeleteSession(HWND hwnd)
+{
+    HWND lb = GetDlgItem(hwnd, IDC_SESSIONS);
+    int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
+    char cur[64];
+    if (sel < 0 || sel >= g_nSessions) return;
+    if (MessageBoxW(hwnd, L"Удалить сохранённую сессию?", L"AIMgram",
+                    MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (tg_session_get_current(cur, sizeof(cur)) && !lstrcmpA(cur, g_sessions[sel].file))
+        tg_session_set_current("");
+    tg_session_delete(g_sessions[sel].file);
+    LoginFillSessions(hwnd);
+}
 LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -811,6 +883,15 @@ LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         CreateAimButton(hwnd, IDC_DEMO, L"Demo", 144, 258, 84, 24);
         CreateAimButton(hwnd, IDC_CANCEL, L"Cancel", 236, 258, 84, 24);
 
+        CreateWindowExW(0, L"STATIC", L"Saved accounts:", WS_CHILD | WS_VISIBLE,
+                        390, 72, 178, 16, hwnd, NULL, g_hInst, NULL);
+        CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+                        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | WS_TABSTOP,
+                        390, 90, 178, 190, hwnd, (HMENU)(INT_PTR)IDC_SESSIONS, g_hInst, NULL);
+        CreateAimButton(hwnd, IDC_USESESS, L"Use", 390, 258, 84, 22);
+        CreateAimButton(hwnd, IDC_DELSESS, L"Delete", 482, 258, 84, 22);
+        LoginFillSessions(hwnd);
+
         {
             WCHAR v[80];
             GetPrivateProfileStringW(L"telegram", L"api_id", L"", v, 80, IniPath());
@@ -837,12 +918,14 @@ LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE: {
         RECT r;
         GetClientRect(hwnd, &r);
-        MoveWindow(GetDlgItem(hwnd, IDC_PHONE), 138, 70, r.right - 150, 22, TRUE);
-        MoveWindow(GetDlgItem(hwnd, IDC_CODE), 138, 98, r.right - 150, 22, TRUE);
-        MoveWindow(GetDlgItem(hwnd, IDC_APIHASH), 70, 218, r.right - 82, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_PHONE), 138, 70, 214, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_CODE), 138, 98, 214, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_APIHASH), 70, 218, 214, 22, TRUE);
         MoveWindow(GetDlgItem(hwnd, IDC_SIGNON), 52, r.bottom - 36, 84, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, IDC_DEMO), 144, r.bottom - 36, 84, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), 236, r.bottom - 36, 84, 24, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_USESESS), 390, r.bottom - 38, 84, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_DELSESS), 482, r.bottom - 38, 84, 22, TRUE);
         return 0;
     }
     case WM_ERASEBKGND:
@@ -883,6 +966,11 @@ LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_SIGNON: LoginSignOn(hwnd); return 0;
         case IDC_DEMO:   LoginDemo(hwnd);   return 0;
         case IDC_CANCEL: DestroyWindow(hwnd); return 0;
+        case IDC_USESESS: LoginUseSession(hwnd); return 0;
+        case IDC_DELSESS: LoginDeleteSession(hwnd); return 0;
+        case IDC_SESSIONS:
+            if (HIWORD(wp) == LBN_DBLCLK) LoginUseSession(hwnd);
+            return 0;
         }
         break;
     case WM_CLOSE:
@@ -899,7 +987,7 @@ LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 void CreateLoginWindow(void)
 {
     RECT r;
-    int w = 392, h = 330;
+    int w = 580, h = 330;
 
     if (g_hLogin && IsWindow(g_hLogin)) {
         ShowWindow(g_hLogin, SW_SHOW);

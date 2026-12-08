@@ -130,6 +130,8 @@ void ImDeliver(int contact);
 /* Telegram glue (app.cpp) */
 extern BOOL g_useTelegram;
 extern WCHAR g_tgStatus[256];
+extern char g_selfNameU[128];
+extern char g_selfUserU[96];
 int  TgInit(void);
 void TgRefresh(void);
 void TgShutdown(void);

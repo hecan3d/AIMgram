@@ -43,6 +43,24 @@ struct TgClient {
     char self_username[96];
 };
 
+struct TgSessionMeta {
+    char file[64];
+    char phone[32];
+    char name[96];
+    char username[64];
+    int api_id;
+};
+
+void tg_sessions_dir(char* out, int cap);
+void tg_session_path(const char* file, char* out, int cap);
+int  tg_sessions_scan(TgSessionMeta* out, int max);
+int  tg_session_save_meta(const char* file, const char* phone, const char* name,
+                          const char* username, int api_id);
+void tg_session_update_name(const char* file, const char* name, const char* username);
+void tg_session_set_current(const char* file);
+int  tg_session_get_current(char* out, int cap);
+int  tg_session_delete(const char* file);
+
 int tg_open(TgClient* c, const char* sessfile, int api_id, char* err, int errlen);
 void tg_close(TgClient* c);
 

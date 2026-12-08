@@ -13,7 +13,7 @@ no .NET/Electron, MTProto 2.0 implemented from scratch.
 - Themes: AIM Classic, XP Luna, Vista Aero, 7 Aero, 8 Metro, 10/11 Fluent, AIM Dark,
   plus Auto (by OS). Theme affects palette, fonts, bevels, tabs and button style.
 - Minimize to tray, tray menu, balloon notifications.
-- Phone login with code and 2FA cloud password (SRP), or saved-session auto-login.
+- Phone login with code and 2FA cloud password (SRP), or saved-session auto-login.\n- Multiple saved accounts in `sessions\\`, a picker on the Sign On screen, and quick switching.
 - Local dialog cache, so startup does not hit the network for the chat list.
 - Time-skew tolerant: learns server time from replies (works on machines with a dead
   CMOS battery).

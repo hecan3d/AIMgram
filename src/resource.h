@@ -39,6 +39,9 @@
 #define IDC_SAVEPASS       2009
 #define IDC_CODE_LABEL     2010
 #define IDC_HINT           2011
+#define IDC_SESSIONS       2012
+#define IDC_USESESS        2013
+#define IDC_DELSESS        2014
 #define IDC_INPUT          2100
 #define IDC_SEND           2101
 #define IDC_CLOSEIM        2102

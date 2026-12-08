@@ -40,6 +40,8 @@ static BOOL g_inTray = FALSE;
 TgClient g_tg;
 BOOL g_useTelegram = FALSE;
 WCHAR g_tgStatus[256];
+char g_selfNameU[128];
+char g_selfUserU[96];
 static int g_tg_last[MAX_CONTACTS];
 static int g_tg_pollTick = 0;
 static HMENU g_hThemeMenu = 0;
@@ -689,7 +691,7 @@ LRESULT CALLBACK AimBuddyProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HMENU people = CreatePopupMenu();
         HMENU help = CreatePopupMenu();
 
-        AppendMenuW(my, MF_STRING, IDM_SIGNON, L"Sign On...");
+        AppendMenuW(my, MF_STRING, IDM_SIGNON, L"Sign On / Switch Account...");
         AppendMenuW(my, MF_STRING, IDM_SIGNOFF, L"Sign Off");
         AppendMenuW(my, MF_SEPARATOR, 0, NULL);
         AppendMenuW(my, MF_STRING, IDM_AWAY, L"I'm Away");
@@ -1111,6 +1113,8 @@ int TgInit(void)
     char err[256];
     static TgDialog d[400];
     int api_id, n = 0, cn = 0, total = 0, ctotal = 0;
+    char curSess[64];
+    int migrated = 0;
 
     ExeDir(dir, MAX_PATH);
     lstrcpyW(ini, dir); lstrcatW(ini, L"aimtg.ini");
@@ -1125,11 +1129,32 @@ int TgInit(void)
         return 0;
     }
 
-    if (tg_open(&g_tg, g_sessPathA, api_id, err, sizeof(err)) != 0) {
-        char m[300];
-        sprintf(m, "Telegram: session open failed: %s", err);
-        TgStatus(m);
-        return 0;
+    curSess[0] = 0;
+    {
+        char sessA[MAX_PATH];
+        if (tg_session_get_current(curSess, sizeof(curSess))) {
+            tg_session_path(curSess, sessA, sizeof(sessA));
+            if (GetFileAttributesA(sessA) == INVALID_FILE_ATTRIBUTES)
+                WideCharToMultiByte(CP_ACP, 0, sess, -1, sessA, MAX_PATH, NULL, NULL);
+        } else {
+            WideCharToMultiByte(CP_ACP, 0, sess, -1, sessA, MAX_PATH, NULL, NULL);
+            if (GetFileAttributesA(sessA) != INVALID_FILE_ATTRIBUTES) {
+                char sdir[MAX_PATH], dst[MAX_PATH];
+                tg_sessions_dir(sdir, MAX_PATH);
+                _snprintf(dst, sizeof(dst), "%s\\account1.session", sdir);
+                CopyFileA(sessA, dst, FALSE);
+                lstrcpyA(curSess, "account1.session");
+                tg_session_set_current(curSess);
+                lstrcpyA(sessA, dst);
+                migrated = 1;
+            }
+        }
+        if (tg_open(&g_tg, sessA, api_id, err, sizeof(err)) != 0) {
+            char m[300];
+            sprintf(m, "Telegram: session open failed: %s", err);
+            TgStatus(m);
+            return 0;
+        }
     }
     if (tg_fetch_self(&g_tg, err, sizeof(err)) != 0) {
         char m[300];
@@ -1139,6 +1164,10 @@ int TgInit(void)
         return 0;
     }
     if (g_tg.self_name[0]) U8toW(g_tg.self_name, g_myName, 64);
+    strncpy(g_selfNameU, g_tg.self_name, sizeof(g_selfNameU) - 1);
+    strncpy(g_selfUserU, g_tg.self_username, sizeof(g_selfUserU) - 1);
+    if (migrated) tg_session_save_meta(curSess, "", g_tg.self_name, g_tg.self_username, api_id);
+    else if (curSess[0]) tg_session_update_name(curSess, g_tg.self_name, g_tg.self_username);
 
     g_tgStatus[0] = 0;
     if (tg_cache_load(g_cachePathA, d, 400, &cn, &ctotal) == 0 && cn > 0) {
