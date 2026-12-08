@@ -1,0 +1,321 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta name="viewport" content="width=820">
+<title>AIMgram - AIM-style Telegram client for old Windows</title>
+<link rel="shortcut icon" href="site/aim.ico">
+<style type="text/css">
+body {
+  margin: 0; padding: 12px 0;
+  background: #003366;
+  font-family: Verdana, Tahoma, Arial, sans-serif;
+  font-size: 12px; color: #000000;
+}
+a { color: #003399; }
+a:hover { color: #cc0000; }
+.page {
+  width: 780px; margin: 0 auto;
+  background: #c0c0c0;
+  border: 2px solid #ffffff;
+  border-right-color: #404040;
+  border-bottom-color: #404040;
+}
+.header {
+  background: #003399;
+  border-bottom: 2px solid #66ccff;
+  padding: 8px 10px;
+  color: #ffffff;
+}
+.header table { width: 100%; }
+.logo { font-family: "Arial Black", Arial, sans-serif; font-style: italic; font-size: 34px; color: #ffffff; letter-spacing: -1px; }
+.logo b { color: #ffcc00; }
+.sub { font-size: 11px; color: #99ccff; }
+.runner { width: 48px; height: 48px; border: 1px solid #66ccff; }
+.marquee { background: #000033; color: #ffcc00; font-weight: bold; font-size: 11px; padding: 3px; border-bottom: 1px solid #66ccff; }
+.layout { width: 100%; border-collapse: collapse; }
+.nav { width: 150px; vertical-align: top; background: #b0b0b0; border-right: 2px solid #808080; padding: 8px; }
+.content { vertical-align: top; padding: 10px 14px; background: #ffffff; }
+.h1 { font-family: "Arial Black", Arial, sans-serif; font-size: 18px; color: #003399; margin: 6px 0 8px 0; }
+.h2 { font-size: 13px; color: #ffffff; background: #003399; padding: 3px 6px; margin: 18px 0 8px 0; border: 1px solid #66ccff; }
+.btn {
+  display: block; text-align: center; text-decoration: none;
+  background: #ffcc00; color: #000000; font-weight: bold; font-size: 12px;
+  border: 2px solid #ffffff; border-right-color: #808000; border-bottom-color: #808000;
+  padding: 7px 4px; margin: 6px 0;
+}
+.btn:hover { background: #ffff66; color: #000000; }
+.btn small { display: block; font-weight: normal; font-size: 10px; color: #333333; }
+.nbtn {
+  display: block; text-decoration: none; color: #000000;
+  background: #c0c0c0; border: 2px solid #ffffff; border-right-color: #404040; border-bottom-color: #404040;
+  padding: 4px 6px; margin-bottom: 4px; font-size: 11px;
+}
+.nbtn:hover { background: #d8d8d8; }
+.box { border: 1px solid #808080; background: #f4f4f4; padding: 8px; }
+.news { background: #ffffcc; border: 1px solid #cccc66; padding: 8px; }
+.footer { background: #b0b0b0; border-top: 2px solid #ffffff; padding: 8px 10px; font-size: 10px; color: #333333; text-align: center; }
+.badge { display: inline-block; border: 1px solid #000000; padding: 2px 6px; background: #000000; color: #00ff00; font-family: "Courier New", monospace; font-size: 12px; }
+.counter { background: #000000; color: #00ff00; font-family: "Courier New", monospace; font-size: 14px; letter-spacing: 3px; border: 1px solid #333333; padding: 2px 6px; }
+table.req { border-collapse: collapse; width: 100%; font-size: 11px; }
+table.req td, table.req th { border: 1px solid #a0a0a0; padding: 3px 6px; }
+table.req th { background: #d0d0d0; text-align: left; }
+
+/* fake AIM screenshots */
+.shot { border: 2px solid #404040; background: #c0c0c0; font-family: Tahoma, "MS Sans Serif", sans-serif; font-size: 11px; margin: 4px 8px 4px 0; }
+.shot .tb { background: #000080; color: #ffffff; font-weight: bold; padding: 3px 6px; }
+.shot .menu { background: #c0c0c0; border-bottom: 1px solid #808080; padding: 2px 6px; }
+.shot .banner { background: #003399; color: #ffffff; padding: 6px; font-family: "Arial Black", Arial; font-style: italic; font-size: 20px; }
+.shot .banner span { color: #ffcc00; }
+.shot .tabs { padding: 2px 6px; }
+.shot .tab { background: #ffffff; border: 1px solid #808080; padding: 2px 8px; }
+.shot .tree { background: #ffffff; border: 2px solid #808080; border-right-color: #ffffff; border-bottom-color: #ffffff; padding: 4px; height: 150px; }
+.shot .g { font-weight: bold; }
+.shot .row { padding: 1px 0; }
+.shot .ico { display: inline-block; width: 12px; height: 12px; border: 1px solid #333333; vertical-align: middle; }
+.shot .st { background: #c0c0c0; border-top: 1px solid #ffffff; padding: 2px 4px; font-size: 10px; }
+.shot .chat { background: #ffffff; border: 2px solid #808080; border-right-color: #ffffff; border-bottom-color: #ffffff; padding: 4px; height: 90px; }
+.shot .input { background: #ffffff; border: 2px solid #808080; border-right-color: #ffffff; border-bottom-color: #ffffff; height: 34px; margin-top: 4px; }
+.shot .bottom { padding: 3px; font-size: 10px; }
+.shot .send { float: right; background: #c0c0c0; border: 2px solid #ffffff; border-right-color: #404040; border-bottom-color: #404040; padding: 2px 10px; }
+.time { color: #808080; }
+.blue { color: #000099; }
+.red { color: #990000; }
+.legend td { padding-right: 14px; }
+.theme { display: inline-block; width: 34px; height: 14px; border: 1px solid #000000; vertical-align: middle; }
+.uc { background: #ffff00; color: #000000; font-weight: bold; border: 2px solid #000000; padding: 2px 6px; font-size: 10px; }
+</style>
+</head>
+<body>
+
+<div class="page">
+
+  <div class="marquee">
+    <marquee behavior="scroll" direction="left" scrollamount="4">
+      *** Welcome to AIMgram! *** AIM-style Telegram client for Windows XP, Vista, 7, 8, 10 and 11 *** Now with themes, trays and saved accounts! *** Tell your friends! ***
+    </marquee>
+  </div>
+
+  <div class="header">
+    <table cellpadding="0" cellspacing="0">
+      <tr>
+        <td width="56" valign="middle"><img class="runner" src="site/aim.ico" width="48" height="48" alt="AIMgram"></td>
+        <td valign="middle">
+          <div class="logo">AIM<b>gram</b></div>
+          <div class="sub">Instant Messenger &nbsp;|&nbsp; version 5.9.3797 &nbsp;|&nbsp; for old Windows</div>
+        </td>
+        <td align="right" valign="middle">
+          <span class="uc">NEW!</span>
+        </td>
+      </tr>
+    </table>
+  </div>
+
+  <table class="layout" cellpadding="0" cellspacing="0">
+    <tr>
+      <td class="nav">
+        <a class="nbtn" href="#download">:: Download</a>
+        <a class="nbtn" href="#what">:: What is it?</a>
+        <a class="nbtn" href="#shots">:: Screenshots</a>
+        <a class="nbtn" href="#themes">:: Themes</a>
+        <a class="nbtn" href="#req">:: Requirements</a>
+        <a class="nbtn" href="#install">:: How to install</a>
+        <a class="nbtn" href="#faq">:: FAQ</a>
+        <a class="nbtn" href="https://github.com/hecan3d/AIMgram">:: Source code</a>
+        <br>
+        <div class="box" style="font-size:10px;">
+          <b>Best viewed in</b><br>
+          Internet Explorer 6+<br>
+          1024 x 768<br><br>
+          <b>Made with</b><br>
+          Notepad &amp; MSVC
+        </div>
+        <br>
+        <div style="text-align:center;">
+          <span class="uc">UNDER<br>CONSTRUCTION</span>
+        </div>
+      </td>
+
+      <td class="content">
+
+        <div class="h1">Welcome to AIMgram!</div>
+
+        <p>
+          Remember when the Internet was fun? AIMgram brings back the golden days of
+          instant messaging &mdash; the buddy list, the yellow group highlight, the
+          <i>door open</i> sound &mdash; but on top of <b>Telegram</b>.
+        </p>
+        <p>
+          One small <b>.exe</b> (under 1 MB). No Electron, no .NET, no installers.
+          Native Win32, written in C++, with a hand-made MTProto 2.0 stack.
+          It even runs on <b>Windows XP</b>.
+        </p>
+
+        <a name="download"></a>
+        <div class="h2">Download AIMgram 5.9.3797</div>
+
+        <table width="100%" cellpadding="0" cellspacing="0">
+          <tr>
+            <td width="50%" valign="top" style="padding-right:8px;">
+              <a class="btn" href="site/download/aimgram.exe">
+                Download for Windows 7 / 8 / 10 / 11
+                <small>aimgram.exe &mdash; 809 KB &mdash; 32-bit</small>
+              </a>
+            </td>
+            <td width="50%" valign="top" style="padding-left:8px;">
+              <a class="btn" href="site/download/aimgram-xp.exe">
+                Download for Windows XP / Vista
+                <small>aimgram-xp.exe &mdash; 769 KB &mdash; 32-bit</small>
+              </a>
+            </td>
+          </tr>
+        </table>
+
+        <p style="font-size:11px;">
+          Prefer a ZIP? <a href="site/download/aimgram-5.9.3797.zip">aimgram-5.9.3797.zip</a>
+          (both builds + readme, ~750 KB).
+        </p>
+
+        <div class="box">
+          <b>You will need your own Telegram API keys.</b><br>
+          Get them for free at <a href="https://my.telegram.org">my.telegram.org</a>
+          (API development tools), put them into <b>aimtg.ini</b> next to the exe, then
+          sign in with your phone number. The client never contains anyone's keys.
+        </div>
+
+        <a name="what"></a>
+        <div class="h2">What is AIMgram?</div>
+        <ul>
+          <li>AIM 5.x buddy list: <b>Pinned</b>, <b>Buddies</b>, <b>Groups &amp; Channels</b>, <b>Archive</b>.</li>
+          <li>Real Telegram chats, history and messages in AIM-style IM windows.</li>
+          <li>Themes: AIM Classic, XP Luna, Vista/7 Aero, 8 Metro, 10/11 Fluent and AIM Dark.</li>
+          <li>Sounds from the original AIM sound pack (welcome, IM, buddy in/out).</li>
+          <li>System tray, minimize to tray, balloon notifications.</li>
+          <li>Saved accounts, auto-login, 2FA cloud password (SRP).</li>
+          <li>Works even if your CMOS battery is dead (server time sync).</li>
+        </ul>
+
+        <a name="shots"></a>
+        <div class="h2">Screenshots</div>
+
+        <table cellpadding="0" cellspacing="0">
+          <tr>
+            <td valign="top">
+              <table class="shot" width="330" cellpadding="0" cellspacing="0">
+                <tr><td class="tb">AIMgram 5.9.3797 - Sk8erBoi2002's Buddy List</td></tr>
+                <tr><td class="menu">My AIM &nbsp; People &nbsp; Help</td></tr>
+                <tr><td class="banner">AIM<span>gram</span></td></tr>
+                <tr><td class="tabs"><span class="tab">Online</span> &nbsp; List Setup</td></tr>
+                <tr><td class="tree">
+                  <div class="g">&#9660; Pinned (3/3)</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#3399ff;"></span> PixieGal1999</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#ff9933;"></span> CatLoverrr04</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#9933cc;"></span> DancingGirl229</div>
+                  <div class="g">&#9660; Buddies (5/9)</div>
+                  <div class="row" style="background:#000080;color:#ffffff;">&nbsp;&nbsp;<span class="ico" style="background:#33cc66;"></span> Sk8erBoi2001</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#cc3366;"></span> xXDarkAngelXx87</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#3366cc;"></span> MCRmy4ever</div>
+                  <div class="g">&#9660; Groups &amp; Channels (25/25)</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#33cc66;"></span> Retro PC Club</div>
+                  <div class="row">&nbsp;&nbsp;<span class="ico" style="background:#ff9933;"></span> AIM Memories</div>
+                </td></tr>
+                <tr><td class="st">AIMgram 5.9.3797 &nbsp; Telegram &nbsp; Unread: 3 chats</td></tr>
+              </table>
+            </td>
+            <td valign="top" style="padding-left:12px;">
+              <table class="shot" width="330" cellpadding="0" cellspacing="0">
+                <tr><td class="tb">PixieGal1999 - Instant Message</td></tr>
+                <tr><td class="menu"><b>B</b> <i>I</i> <u>U</u> A :) Warn</td></tr>
+                <tr><td class="chat">
+                  <span class="time">[19:42]</span> <b class="blue">PixieGal1999:</b> hey!! u there?<br>
+                  <span class="time">[19:42]</span> <b class="red">Sk8erBoi2002:</b> yeah, just got home<br>
+                  <span class="time">[19:43]</span> <b class="blue">PixieGal1999:</b> check this new client, it looks like AIM but it's telegram!!<br>
+                  <span class="time">[19:43]</span> <b class="red">Sk8erBoi2002:</b> no way. downloading right now<br>
+                  <span class="time">[19:44]</span> <b class="blue">PixieGal1999:</b> lol the door sound<br>
+                </td></tr>
+                <tr><td class="input">&nbsp;</td></tr>
+                <tr><td class="bottom">0/1024 <span class="send">Send</span></td></tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+
+        <a name="themes"></a>
+        <div class="h2">Themes</div>
+        <table cellpadding="2" cellspacing="0" class="legend">
+          <tr>
+            <td><span class="theme" style="background:#c0c0c0;"></span> AIM Classic</td>
+            <td><span class="theme" style="background:#ece9d8;"></span> XP Luna</td>
+            <td><span class="theme" style="background:#f0f0f0;"></span> Vista Aero</td>
+            <td><span class="theme" style="background:#eaf6ff;"></span> 7 Aero</td>
+          </tr>
+          <tr>
+            <td><span class="theme" style="background:#ffffff;"></span> 8 Metro</td>
+            <td><span class="theme" style="background:#f3f3f3;"></span> 10/11 Fluent</td>
+            <td><span class="theme" style="background:#2b2b2b;"></span> AIM Dark</td>
+            <td><span class="theme" style="background:#003399;"></span> Auto (by OS)</td>
+          </tr>
+        </table>
+
+        <a name="req"></a>
+        <div class="h2">System Requirements</div>
+        <table class="req">
+          <tr><th width="140">Component</th><th>Minimum</th></tr>
+          <tr><td>Operating system</td><td>Windows XP SP3 (aimgram-xp.exe) or Windows 7+ (aimgram.exe)</td></tr>
+          <tr><td>CPU</td><td>Pentium III / any x86</td></tr>
+          <tr><td>RAM</td><td>128 MB (tested on 3 GB DDR2, still fine)</td></tr>
+          <tr><td>Display</td><td>1024 x 768</td></tr>
+          <tr><td>Internet</td><td>TCP port 443 to Telegram DCs</td></tr>
+          <tr><td>Telegram</td><td>Your own api_id/api_hash from my.telegram.org</td></tr>
+        </table>
+
+        <a name="install"></a>
+        <div class="h2">How to install</div>
+        <ol style="font-size:11px;">
+          <li>Download the exe for your Windows version.</li>
+          <li>Put it in any folder (no installer needed).</li>
+          <li>Create <b>aimtg.ini</b> next to it with your API keys (see the box above).</li>
+          <li>Run the exe, type your phone number, enter the code from Telegram.</li>
+          <li>If 2FA is enabled, enter your cloud password.</li>
+          <li>Enjoy the buddy list. Delete <b>login.session</b> to sign out.</li>
+        </ol>
+
+        <a name="faq"></a>
+        <div class="h2">FAQ</div>
+        <p><b>Is this really on Windows XP?</b><br>
+        Yes. The XP build is a static 32-bit exe with subsystem 5.1 and only msvcrt/system DLL imports.</p>
+        <p><b>Does it support media?</b><br>
+        Not yet. Text, chats and history work; photos, stickers and files are next.</p>
+        <p><b>Is my account safe?</b><br>
+        The session file is like a password. Keep it private and don't share it.</p>
+        <p><b>Why does the clock matter?</b><br>
+        Telegram checks message timestamps. AIMgram learns server time automatically, so even a dead CMOS battery is okay.</p>
+
+        <a name="news"></a>
+        <div class="h2">Latest News</div>
+        <div class="news">
+          <b>09 Dec 2026</b> &mdash; Multi-account sessions and the saved-account picker are live.<br>
+          <b>08 Dec 2026</b> &mdash; AIMgram goes public on GitHub!<br>
+          <b>08 Dec 2026</b> &mdash; Themes, tray mode and XP build added.
+        </div>
+
+        <p style="font-size:10px;color:#666666;margin-top:18px;">
+          You are visitor <span class="counter">001337</span>
+          &nbsp;&nbsp; <span class="badge">HTML 4.01</span>
+          &nbsp;&nbsp; <span class="badge">800x600</span>
+        </p>
+
+      </td>
+    </tr>
+  </table>
+
+  <div class="footer">
+    &copy; 2026 AIMgram &mdash; not affiliated with AOL or Telegram.<br>
+    AIM sound effects and the AOL-style logo belong to their respective owners.
+    &nbsp;|&nbsp; <a href="https://github.com/hecan3d/AIMgram">GitHub</a>
+  </div>
+
+</div>
+
+</body>
+</html>
