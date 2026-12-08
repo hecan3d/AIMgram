@@ -1,0 +1,28 @@
+# build artifacts
+build/
+*.obj
+*.o
+*.res
+*.exe
+*.pdb
+*.ilk
+
+# runtime data (never commit)
+aimtg.ini
+aimgram.ini
+*.session
+*.session.bak
+*.cache
+*.log
+login.hash
+login.ok
+
+# screenshots / dumps
+*.png
+*.bin
+dump.txt
+
+# editor
+.vs/
+*.user
+*.suo

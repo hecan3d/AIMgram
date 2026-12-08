@@ -1,0 +1,749 @@
+/* tg_client.cpp - high level Telegram calls used by the UI */
+#include "tg_client.h"
+#include "tl.h"
+#include "crypto.h"
+#include "srp.h"
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+
+struct Ent {
+    int type;
+    int64_t id;
+    int64_t ah;
+    char title[160];
+    char uname[96];
+};
+
+struct Maps {
+    Ent u[400]; int nu;
+    Ent c[400]; int nc;
+};
+
+static void write_input_peer(TlWriter* w, int type, int64_t id, int64_t access);
+
+static int get_str(const uint8_t* p, int n, uint32_t c, const char* f, char* out, int cap)
+{
+    TlVal v;
+    int sl;
+    out[0] = 0;
+    if (tl_get(p, n, c, f, &v) != 0 || v.kind != 3) return -1;
+    sl = v.len;
+    if (sl > cap - 1) sl = cap - 1;
+    memcpy(out, v.p, sl);
+    out[sl] = 0;
+    return 0;
+}
+
+static int64_t get_i64(const uint8_t* p, int n, uint32_t c, const char* f)
+{
+    TlVal v;
+    if (tl_get(p, n, c, f, &v) != 0) return 0;
+    return v.i;
+}
+
+static int get_int(const uint8_t* p, int n, uint32_t c, const char* f, int def)
+{
+    TlVal v;
+    if (tl_get(p, n, c, f, &v) != 0) return def;
+    return (int)v.i;
+}
+
+static int split_body(const uint8_t* b, int n, uint32_t* ctor, const uint8_t** p, int* plen)
+{
+    if (n < 4) return -1;
+    memcpy(ctor, b, 4);
+    *p = b + 4;
+    *plen = n - 4;
+    return 0;
+}
+
+static int rpc_error(const uint8_t* b, int n, char* out, int cap)
+{
+    int code, l;
+    if (n < 12 || memcmp(b, "\x19\xca\x44\x21", 4) != 0) return 0;
+    memcpy(&code, b + 4, 4);
+    l = b[8];
+    if (l > cap - 20) l = cap - 20;
+    if (l < 0) l = 0;
+    memcpy(out, b + 9, l);
+    out[l] = 0;
+    {
+        char tmp[32];
+        sprintf(tmp, " (code %d)", code);
+        strncat(out, tmp, cap - strlen(out) - 1);
+    }
+    return 1;
+}
+
+static int add_months_wrap(TgClient* c, TlWriter* w)
+{
+    if (c->inited) return 0;
+    tw_u32(w, 0xda9b0d0d);
+    tw_i32(w, 236);
+    tw_u32(w, 0xc1cd5ea9);
+    tw_i32(w, 0);
+    tw_i32(w, c->api_id);
+    tw_str(w, "AIMTG", 5);
+    tw_str(w, "Windows", 7);
+    tw_str(w, "5.9.3797", 8);
+    tw_str(w, "en", 2);
+    tw_str(w, "", 0);
+    tw_str(w, "en", 2);
+    c->inited = 1;
+    return 0;
+}
+
+static int call(TgClient* c, TlWriter* w, uint8_t* resp, int max, int* rlen, char* err, int errlen)
+{
+    TlWriter full;
+    int r;
+    if (c->inited) {
+        r = mtp_session_call(&c->s, w, resp, max, rlen, err, errlen);
+    } else {
+        full.n = 0;
+        add_months_wrap(c, &full);
+        tw_raw(&full, w->buf, w->n);
+        r = mtp_session_call(&c->s, &full, resp, max, rlen, err, errlen);
+    }
+    if (r == 0) {
+        MtpAuth upd;
+        mtp_session_get_auth(&c->s, &upd);
+        if (upd.server_time_diff != c->auth.server_time_diff) {
+            c->auth = upd;
+            if (c->sess_path[0]) mtp_auth_save(&c->auth, c->sess_path);
+        }
+    }
+    return r;
+}
+
+int tg_open(TgClient* c, const char* sessfile, int api_id, char* err, int errlen)
+{
+    memset(c, 0, sizeof(*c));
+    c->api_id = api_id;
+    if (mtp_auth_load(&c->auth, sessfile) != 0) { strcpy(err, "no saved session"); return -1; }
+    if (mtp_session_open(&c->s, "149.154.167.51", 443, c->auth.dc ? c->auth.dc : 2, 1,
+                         &c->auth, err, errlen) != 0) return -1;
+    c->inited = 0;
+    strncpy(c->sess_path, sessfile, sizeof(c->sess_path) - 1);
+    c->sess_path[sizeof(c->sess_path) - 1] = 0;
+    return 0;
+}
+
+void tg_close(TgClient* c) { mtp_session_close(&c->s); }
+
+static void parse_maps(const uint8_t* p, int n, uint32_t ctor, Maps* m)
+{
+    TlVal v;
+    int idx;
+    m->nu = m->nc = 0;
+    if (tl_get(p, n, ctor, "users", &v) == 0) {
+        uint32_t uc = ctor; const uint8_t* up = p; int un = n;
+        idx = 0;
+        while (tl_vec_next(&v, &idx, &uc, &up, &un) && m->nu < 400) {
+            Ent* e = &m->u[m->nu];
+            char last[96];
+            memset(e, 0, sizeof(*e));
+            e->type = 1;
+            e->id = get_i64(up, un, uc, "id");
+            e->ah = get_i64(up, un, uc, "access_hash");
+            get_str(up, un, uc, "first_name", e->title, sizeof(e->title));
+            if (get_str(up, un, uc, "last_name", last, sizeof(last)) == 0 && last[0]) {
+                strncat(e->title, " ", sizeof(e->title) - strlen(e->title) - 1);
+                strncat(e->title, last, sizeof(e->title) - strlen(e->title) - 1);
+            }
+            get_str(up, un, uc, "username", e->uname, sizeof(e->uname));
+            m->nu++;
+        }
+    }
+    if (tl_get(p, n, ctor, "chats", &v) == 0) {
+        uint32_t cc = ctor; const uint8_t* cp = p; int cn = n;
+        idx = 0;
+        while (tl_vec_next(&v, &idx, &cc, &cp, &cn) && m->nc < 400) {
+            Ent* e = &m->c[m->nc];
+            memset(e, 0, sizeof(*e));
+            e->id = get_i64(cp, cn, cc, "id");
+            e->ah = get_i64(cp, cn, cc, "access_hash");
+            get_str(cp, cn, cc, "title", e->title, sizeof(e->title));
+            get_str(cp, cn, cc, "username", e->uname, sizeof(e->uname));
+            if (!e->title[0]) continue;
+            m->nc++;
+        }
+    }
+}
+
+static const char* find_name(Maps* m, int type, int64_t id)
+{
+    int i;
+    if (type == 1) {
+        for (i = 0; i < m->nu; i++) if (m->u[i].id == id) return m->u[i].title;
+    } else {
+        for (i = 0; i < m->nc; i++) if (m->c[i].id == id) return m->c[i].title;
+    }
+    return "";
+}
+
+int tg_fetch_self(TgClient* c, char* err, int errlen)
+{
+    static uint8_t resp[1 << 18];
+    TlWriter w;
+    int rlen = 0;
+
+    w.n = 0;
+    tw_u32(&w, 0x0d91a548);       /* users.getUsers */
+    tw_u32(&w, 0x1cb5c415);       /* vector */
+    tw_i32(&w, 1);
+    tw_u32(&w, 0xf7c1b13f);       /* inputUserSelf */
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (rpc_error(resp, rlen, err, errlen)) return -1;
+    {
+        uint32_t vc, count;
+        const uint8_t* p;
+        int off, avail;
+        if (rlen < 8) { strcpy(err, "self: short"); return -1; }
+        memcpy(&vc, resp, 4);
+        if (vc == 0x1cb5c415) {
+            memcpy(&count, resp + 4, 4);
+            off = 8;
+        } else if (vc < 1000) {
+            count = vc;          /* bare vector, seen on some servers */
+            off = 4;
+        } else {
+            sprintf(err, "self: bad vector %08x len=%d", vc, rlen);
+            return -1;
+        }
+        if (count < 1) { strcpy(err, "self: empty"); return -1; }
+        p = resp + off;
+        avail = rlen - off;
+        {
+            uint32_t uctor;
+            int ulen;
+            memcpy(&uctor, p, 4);
+            if (tl_obj_len(p + 4, avail - 4, uctor, &ulen) != 0) { strcpy(err, "self: parse"); return -1; }
+            c->self_id = get_i64(p + 4, ulen, uctor, "id");
+            get_str(p + 4, ulen, uctor, "first_name", c->self_name, sizeof(c->self_name));
+            {
+                char last[96];
+                if (get_str(p + 4, ulen, uctor, "last_name", last, sizeof(last)) == 0 && last[0]) {
+                    strncat(c->self_name, " ", sizeof(c->self_name) - strlen(c->self_name) - 1);
+                    strncat(c->self_name, last, sizeof(c->self_name) - strlen(c->self_name) - 1);
+                }
+            }
+            get_str(p + 4, ulen, uctor, "username", c->self_username, sizeof(c->self_username));
+            c->self_access = get_i64(p + 4, ulen, uctor, "access_hash");
+        }
+    }
+    return 0;
+}
+
+int tg_fetch_dialogs(TgClient* c, TgDialog* out, int max, int* total, int folder_id, char* err, int errlen)
+{
+    static uint8_t resp[1 << 20];
+    static Maps m;
+    int n = 0, off_date = 0, off_id = 0, off_type = 0;
+    int64_t off_peer = 0, off_access = 0;
+    int first = 1;
+
+    *total = 0;
+    while (n < max) {
+        TlWriter w;
+        int rlen = 0, pageLimit = max - n, got = 0, i;
+        uint32_t ctor;
+        const uint8_t* p;
+        int plen;
+        TlVal vd, vm;
+        int midx = 0;
+
+        if (pageLimit > 100) pageLimit = 100;
+        w.n = 0;
+        tw_u32(&w, 0xa0f4cb4f);          /* messages.getDialogs */
+        if (folder_id != 0) { tw_i32(&w, 2); tw_i32(&w, folder_id); }
+        else tw_i32(&w, 0);
+        tw_i32(&w, off_date);
+        tw_i32(&w, off_id);
+        write_input_peer(&w, off_type, off_peer, off_access);
+        tw_i32(&w, pageLimit);
+        tw_i64(&w, 0);
+        if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return n > 0 ? n : -1;
+        if (rpc_error(resp, rlen, err, errlen)) return n > 0 ? n : -1;
+        if (split_body(resp, rlen, &ctor, &p, &plen) != 0) return n > 0 ? n : -1;
+
+        if (first) {
+            TlVal v;
+            if (tl_get(p, plen, ctor, "count", &v) == 0) *total = (int)v.i;
+            first = 0;
+        }
+        parse_maps(p, plen, ctor, &m);
+        if (tl_get(p, plen, ctor, "dialogs", &vd) != 0) break;
+        if (tl_get(p, plen, ctor, "messages", &vm) != 0) vm.kind = 0;
+
+        {
+            int di = 0;
+            uint32_t dctor;
+            const uint8_t* dp;
+            int dl;
+            while (tl_vec_next(&vd, &di, &dctor, &dp, &dl) && n < max) {
+                TgDialog* d = &out[n];
+                TlVal peer;
+                int64_t pid = 0;
+                int ptype = 0, dup = 0;
+
+                memset(d, 0, sizeof(*d));
+                d->unread = get_int(dp, dl, dctor, "unread_count", 0);
+                d->pinned = (tl_get(dp, dl, dctor, "pinned", &peer) == 0) ? 1 : 0;
+                d->folder_id = get_int(dp, dl, dctor, "folder_id", folder_id);
+                d->top_message = get_i64(dp, dl, dctor, "top_message");
+                if (tl_get(dp, dl, dctor, "peer", &peer) == 0 && peer.kind == 4) {
+                    TlVal idv;
+                    if (peer.ctor == 0x59511722) { ptype = 1; tl_get(peer.p, peer.len, peer.ctor, "user_id", &idv); pid = idv.i; }
+                    else if (peer.ctor == 0x36c6019a) { ptype = 2; tl_get(peer.p, peer.len, peer.ctor, "chat_id", &idv); pid = idv.i; }
+                    else if (peer.ctor == 0xa2a5371e) { ptype = 3; tl_get(peer.p, peer.len, peer.ctor, "channel_id", &idv); pid = idv.i; }
+                }
+                d->type = ptype;
+                d->id = pid;
+                if (ptype == 1) {
+                    for (i = 0; i < m.nu; i++) if (m.u[i].id == pid) {
+                        strncpy(d->title, m.u[i].title, sizeof(d->title) - 1);
+                        strncpy(d->username, m.u[i].uname, sizeof(d->username) - 1);
+                        d->access_hash = m.u[i].ah;
+                        break;
+                    }
+                } else if (ptype >= 2) {
+                    for (i = 0; i < m.nc; i++) if (m.c[i].id == pid) {
+                        strncpy(d->title, m.c[i].title, sizeof(d->title) - 1);
+                        strncpy(d->username, m.c[i].uname, sizeof(d->username) - 1);
+                        d->access_hash = m.c[i].ah;
+                        break;
+                    }
+                }
+                if (!d->title[0]) {
+                    if (ptype == 1) sprintf(d->title, "User %I64d", (long long)pid);
+                    else sprintf(d->title, "Chat %I64d", (long long)pid);
+                }
+
+                if (vm.kind == 5 && midx < vm.count) {
+                    uint32_t mc;
+                    const uint8_t* mp;
+                    int ml, mi2 = midx;
+                    if (tl_vec_next(&vm, &mi2, &mc, &mp, &ml)) {
+                        TlVal msg;
+                        d->date = get_int(mp, ml, mc, "date", 0);
+                        if (tl_get(mp, ml, mc, "message", &msg) == 0 && msg.kind == 3 && msg.len > 0) {
+                            int sl = msg.len;
+                            if (sl > (int)sizeof(d->preview) - 1) sl = (int)sizeof(d->preview) - 1;
+                            memcpy(d->preview, msg.p, sl);
+                            d->preview[sl] = 0;
+                        } else if (tl_get(mp, ml, mc, "media", &msg) == 0) {
+                            strcpy(d->preview, "[media]");
+                        } else {
+                            strcpy(d->preview, "[empty]");
+                        }
+                    }
+                    midx++;
+                }
+
+                for (i = 0; i < n; i++) if (out[i].type == d->type && out[i].id == d->id) { dup = 1; break; }
+                if (dup) { memset(d, 0, sizeof(*d)); continue; }
+
+                off_type = d->type;
+                off_peer = d->id;
+                off_access = d->access_hash;
+                off_id = (int)d->top_message;
+                off_date = d->date;
+                n++;
+                got++;
+            }
+        }
+
+        if (got == 0) break;
+        if (got < pageLimit) break;
+        if (off_id == 0 && off_peer == 0) break;
+    }
+    return n;
+}
+
+int tg_cache_save(const char* path, const TgDialog* d, int n, int total)
+{
+    FILE* f = fopen(path, "wb");
+    uint32_t magic = 0x434d4941u;
+    int ver = 1;
+    if (!f) return -1;
+    fwrite(&magic, 4, 1, f);
+    fwrite(&ver, 4, 1, f);
+    fwrite(&n, 4, 1, f);
+    fwrite(&total, 4, 1, f);
+    if (n > 0) fwrite(d, sizeof(TgDialog), n, f);
+    fclose(f);
+    return 0;
+}
+
+int tg_cache_load(const char* path, TgDialog* d, int max, int* outn, int* outtotal)
+{
+    FILE* f = fopen(path, "rb");
+    uint32_t magic = 0;
+    int ver = 0, n = 0, t = 0;
+    if (!f) return -1;
+    if (fread(&magic, 4, 1, f) != 1 || magic != 0x434d4941u) { fclose(f); return -1; }
+    if (fread(&ver, 4, 1, f) != 1 || ver != 1) { fclose(f); return -1; }
+    if (fread(&n, 4, 1, f) != 1 || fread(&t, 4, 1, f) != 1) { fclose(f); return -1; }
+    if (n < 0 || n > max) { fclose(f); return -1; }
+    if (n > 0 && (int)fread(d, sizeof(TgDialog), n, f) != n) { fclose(f); return -1; }
+    fclose(f);
+    *outn = n;
+    *outtotal = t;
+    return 0;
+}
+
+static void write_input_peer(TlWriter* w, int type, int64_t id, int64_t access)
+{
+    if (type == 1) {
+        tw_u32(w, 0xdde8a54c);
+        tw_i64(w, id);
+        tw_i64(w, access);
+    } else if (type == 2) {
+        tw_u32(w, 0x35a95cb9);
+        tw_i64(w, id);
+    } else if (type == 3) {
+        tw_u32(w, 0x27bcbbfc);
+        tw_i64(w, id);
+        tw_i64(w, access);
+    } else {
+        tw_u32(w, 0x7da07ec9);       /* inputPeerSelf */
+    }
+}
+
+int tg_fetch_history(TgClient* c, int peer_type, int64_t peer_id, int64_t access,
+                     int limit, TgMsg* out, int max, char* err, int errlen)
+{
+    static uint8_t resp[1 << 20];
+    static Maps m;
+    TlWriter w;
+    int rlen = 0, n = 0;
+    uint32_t ctor;
+    const uint8_t* p;
+    int plen;
+    TlVal vm;
+
+    w.n = 0;
+    tw_u32(&w, 0x4423e6c5);          /* messages.getHistory */
+    write_input_peer(&w, peer_type, peer_id, access);
+    tw_i32(&w, 0);
+    tw_i32(&w, 0);
+    tw_i32(&w, 0);
+    tw_i32(&w, limit);
+    tw_i32(&w, 0);
+    tw_i32(&w, 0);
+    tw_i64(&w, 0);
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (rpc_error(resp, rlen, err, errlen)) return -1;
+    if (split_body(resp, rlen, &ctor, &p, &plen) != 0) { strcpy(err, "hist: short"); return -1; }
+    parse_maps(p, plen, ctor, &m);
+    if (tl_get(p, plen, ctor, "messages", &vm) != 0) { strcpy(err, "hist: no messages"); return -1; }
+
+    {
+        int idx = 0;
+        uint32_t mc;
+        const uint8_t* mp;
+        int ml;
+        while (tl_vec_next(&vm, &idx, &mc, &mp, &ml) && n < max) {
+            TgMsg* msg = &out[n];
+            TlVal v;
+            int64_t from_id = 0;
+            int from_type = 0;
+            memset(msg, 0, sizeof(*msg));
+            msg->id = get_int(mp, ml, mc, "id", 0);
+            msg->date = get_int(mp, ml, mc, "date", 0);
+            msg->out = (tl_get(mp, ml, mc, "out", &v) == 0) ? 1 : 0;
+            if (tl_get(mp, ml, mc, "message", &v) == 0 && v.kind == 3 && v.len > 0) {
+                int sl = v.len;
+                if (sl > (int)sizeof(msg->text) - 1) sl = (int)sizeof(msg->text) - 1;
+                memcpy(msg->text, v.p, sl);
+                msg->text[sl] = 0;
+            } else if (tl_get(mp, ml, mc, "media", &v) == 0) {
+                strcpy(msg->text, "[media]");
+            } else {
+                strcpy(msg->text, "[empty]");
+            }
+            if (tl_get(mp, ml, mc, "from_id", &v) == 0 && v.kind == 4) {
+                TlVal idv;
+                if (v.ctor == 0x59511722) { from_type = 1; tl_get(v.p, v.len, v.ctor, "user_id", &idv); from_id = idv.i; }
+                else if (v.ctor == 0x36c6019a) { from_type = 2; tl_get(v.p, v.len, v.ctor, "chat_id", &idv); from_id = idv.i; }
+                else if (v.ctor == 0xa2a5371e) { from_type = 3; tl_get(v.p, v.len, v.ctor, "channel_id", &idv); from_id = idv.i; }
+            }
+            if (!from_id) {
+                if (peer_type == 1) { from_type = 1; from_id = peer_id; }
+                else if (msg->out) { from_type = 1; from_id = c->self_id; }
+            }
+            msg->from_type = from_type;
+            msg->from_id = from_id;
+            if (from_id) {
+                strncpy(msg->from, find_name(&m, from_type, from_id), sizeof(msg->from) - 1);
+                if (!msg->from[0] && msg->out && from_id == c->self_id)
+                    strncpy(msg->from, c->self_name, sizeof(msg->from) - 1);
+            }
+            if (!msg->from[0]) strcpy(msg->from, msg->out ? "You" : "Unknown");
+            n++;
+        }
+    }
+    return n;
+}
+
+int tg_send_text(TgClient* c, int peer_type, int64_t peer_id, int64_t access,
+                 const char* text, char* err, int errlen)
+{
+    static uint8_t resp[1 << 18];
+    TlWriter w;
+    int rlen = 0;
+    uint8_t rnd[8];
+    uint64_t rid;
+
+    rnd_bytes(rnd, 8);
+    rid = 0;
+    memcpy(&rid, rnd, 8);
+
+    w.n = 0;
+    tw_u32(&w, 0xfef48f62);          /* messages.sendMessage */
+    tw_i32(&w, 0);                   /* flags */
+    write_input_peer(&w, peer_type, peer_id, access);
+    tw_str(&w, text, (int)strlen(text));
+    tw_u64(&w, rid);
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (rpc_error(resp, rlen, err, errlen)) return -1;
+    return 0;
+}
+
+int tg_resolve_username(TgClient* c, const char* username,
+                        int* out_type, int64_t* out_id, int64_t* out_access,
+                        char* out_title, int titlecap, char* err, int errlen)
+{
+    static uint8_t resp[1 << 18];
+    static Maps m;
+    TlWriter w;
+    int rlen = 0, i;
+    uint32_t ctor;
+    const uint8_t* p;
+    int plen;
+    TlVal peer;
+
+    w.n = 0;
+    tw_u32(&w, 0x725afbbc);       /* contacts.resolveUsername */
+    tw_i32(&w, 0);
+    tw_str(&w, username, (int)strlen(username));
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (rpc_error(resp, rlen, err, errlen)) return -1;
+    if (split_body(resp, rlen, &ctor, &p, &plen) != 0) return -1;
+    if (ctor != 0x7f077ad9) { strcpy(err, "bad resolvedPeer"); return -1; }
+
+    parse_maps(p, plen, ctor, &m);
+    if (tl_get(p, plen, ctor, "peer", &peer) != 0 || peer.kind != 4) { strcpy(err, "no peer"); return -1; }
+
+    *out_type = 0; *out_id = 0; *out_access = 0;
+    if (out_title && titlecap > 0) out_title[0] = 0;
+
+    if (peer.ctor == 0x59511722) {
+        TlVal idv;
+        *out_type = 1;
+        tl_get(peer.p, peer.len, peer.ctor, "user_id", &idv);
+        *out_id = idv.i;
+        for (i = 0; i < m.nu; i++) if (m.u[i].id == *out_id) {
+            *out_access = m.u[i].ah;
+            if (out_title) strncpy(out_title, m.u[i].title, titlecap - 1);
+            break;
+        }
+    } else if (peer.ctor == 0x36c6019a) {
+        TlVal idv;
+        *out_type = 2;
+        tl_get(peer.p, peer.len, peer.ctor, "chat_id", &idv);
+        *out_id = idv.i;
+        for (i = 0; i < m.nc; i++) if (m.c[i].id == *out_id) {
+            if (out_title) strncpy(out_title, m.c[i].title, titlecap - 1);
+            break;
+        }
+    } else if (peer.ctor == 0xa2a5371e) {
+        TlVal idv;
+        *out_type = 3;
+        tl_get(peer.p, peer.len, peer.ctor, "channel_id", &idv);
+        *out_id = idv.i;
+        for (i = 0; i < m.nc; i++) if (m.c[i].id == *out_id) {
+            *out_access = m.c[i].ah;
+            if (out_title) strncpy(out_title, m.c[i].title, titlecap - 1);
+            break;
+        }
+    } else {
+        strcpy(err, "unknown peer type");
+        return -1;
+    }
+    return 0;
+}
+/* ---------------- login ---------------- */
+
+static int err_or_ok(const uint8_t* b, int n, char* err, int cap)
+{
+    if (n >= 4 && memcmp(b, "\x19\xca\x44\x21", 4) == 0) {
+        int code;
+        int l;
+        char msg[200];
+        memcpy(&code, b + 4, 4);
+        l = b[8];
+        if (l > 180) l = 180;
+        if (l < 0) l = 0;
+        memcpy(msg, b + 9, l);
+        msg[l] = 0;
+        sprintf(err, "%s (code %d)", msg, code);
+        return -1;
+    }
+    return 0;
+}
+
+int tg_login_send(TgClient* c, const char* sessfile, int api_id, const char* api_hash,
+                  const char* phone, char* code_hash, int cap, char* err, int errlen)
+{
+    static uint8_t resp[1 << 18];
+    MtpAuth a;
+    TlWriter w;
+    int rlen = 0;
+    uint32_t ctor;
+    const uint8_t* p;
+    int plen;
+    TlVal v;
+
+    if (mtp_handshake_mode("149.154.167.51", 443, 2, 1, &a, err, errlen) != 0) return -1;
+    if (mtp_auth_save(&a, sessfile) != 0) { strcpy(err, "cannot save session"); return -1; }
+    if (tg_open(c, sessfile, api_id, err, errlen) != 0) return -1;
+
+    w.n = 0;
+    tw_u32(&w, 0xa677244f);      /* auth.sendCode */
+    tw_str(&w, phone, (int)strlen(phone));
+    tw_i32(&w, api_id);
+    tw_str(&w, api_hash, (int)strlen(api_hash));
+    tw_u32(&w, 0xad253d78);      /* codeSettings */
+    tw_i32(&w, 0);
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (err_or_ok(resp, rlen, err, errlen)) return -1;
+    if (split_body(resp, rlen, &ctor, &p, &plen) != 0) { strcpy(err, "short sentCode"); return -1; }
+    if (ctor != 0x5e002502) { sprintf(err, "unexpected sentCode %08x", ctor); return -1; }
+    {
+        const uint8_t* q = p;
+        int n = plen;
+        uint32_t flags2, tctor;
+        int tl, l, prefix;
+        if (n < 8) { strcpy(err, "short sentCode body"); return -1; }
+        memcpy(&flags2, q, 4); q += 4; n -= 4;
+        memcpy(&tctor, q, 4);
+        if (tl_obj_len(q + 4, n - 4, tctor, &tl) != 0) { strcpy(err, "bad sentCode type"); return -1; }
+        q += 4 + tl; n -= 4 + tl;
+        if (n < 1) { strcpy(err, "no phone_code_hash"); return -1; }
+        l = q[0];
+        prefix = 1;
+        if (l < 254) { q++; n--; }
+        else {
+            if (n < 4) { strcpy(err, "bad hash length"); return -1; }
+            l = q[1] | (q[2] << 8) | (q[3] << 16);
+            q += 4; n -= 4;
+            prefix = 4;
+        }
+        if (l <= 0 || l > n || l > cap - 1) { strcpy(err, "bad hash"); return -1; }
+        memcpy(code_hash, q, l);
+        code_hash[l] = 0;
+        (void)prefix;
+        (void)flags2;
+    }
+    return 0;
+}
+
+int tg_login_code(TgClient* c, const char* sessfile, int api_id, const char* phone,
+                  const char* code_hash, const char* code, int* need_password,
+                  char* err, int errlen)
+{
+    static uint8_t resp[1 << 18];
+    TlWriter w;
+    int rlen = 0;
+    uint32_t ctor;
+
+    *need_password = 0;
+    if (tg_open(c, sessfile, api_id, err, errlen) != 0) return -1;
+
+    w.n = 0;
+    tw_u32(&w, 0x8d52a951);      /* auth.signIn */
+    tw_i32(&w, 1);               /* phone_code present */
+    tw_str(&w, phone, (int)strlen(phone));
+    tw_str(&w, code_hash, (int)strlen(code_hash));
+    tw_str(&w, code, (int)strlen(code));
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (err_or_ok(resp, rlen, err, errlen)) {
+        if (strstr(err, "SESSION_PASSWORD_NEEDED")) {
+            *need_password = 1;
+            err[0] = 0;
+            return 0;
+        }
+        return -1;
+    }
+    memcpy(&ctor, resp, 4);
+    if (ctor != 0x2ea2c0d4) { sprintf(err, "unexpected signIn %08x", ctor); return -1; }
+    return 0;
+}
+
+int tg_login_password(TgClient* c, const char* sessfile, int api_id, const char* password,
+                      char* err, int errlen)
+{
+    static uint8_t resp[1 << 18];
+    TlWriter w;
+    int rlen = 0;
+    uint32_t ctor, actx;
+    const uint8_t* p;
+    int plen;
+    TlVal salgo, sb, sid;
+    const uint8_t *salt1, *salt2, *pb, *B;
+    int s1len, s2len, plen2, Blen, g;
+    uint8_t A[256], M1[32];
+    int64_t srp_id = 0;
+
+    if (tg_open(c, sessfile, api_id, err, errlen) != 0) return -1;
+
+    w.n = 0;
+    tw_u32(&w, 0x548a30f5);      /* account.getPassword */
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (err_or_ok(resp, rlen, err, errlen)) return -1;
+    if (split_body(resp, rlen, &ctor, &p, &plen) != 0) { strcpy(err, "short password"); return -1; }
+    if (ctor != 0x957b50fb) { sprintf(err, "unexpected password %08x", ctor); return -1; }
+
+    if (tl_get(p, plen, ctor, "current_algo", &salgo) != 0 || salgo.kind != 4) {
+        strcpy(err, "no current_algo");
+        return -1;
+    }
+    actx = salgo.ctor;
+    if (actx != 0x3a912d4a) { sprintf(err, "unsupported kdf %08x", actx); return -1; }
+    {
+        TlVal v;
+        if (tl_get(salgo.p, salgo.len, actx, "salt1", &v) != 0) { strcpy(err, "salt1"); return -1; }
+        salt1 = v.p; s1len = v.len;
+        if (tl_get(salgo.p, salgo.len, actx, "salt2", &v) != 0) { strcpy(err, "salt2"); return -1; }
+        salt2 = v.p; s2len = v.len;
+        if (tl_get(salgo.p, salgo.len, actx, "g", &v) != 0) { strcpy(err, "g"); return -1; }
+        g = (int)v.i;
+        if (tl_get(salgo.p, salgo.len, actx, "p", &v) != 0) { strcpy(err, "p"); return -1; }
+        pb = v.p; plen2 = v.len;
+    }
+    if (tl_get(p, plen, ctor, "srp_B", &sb) != 0 || sb.kind != 3) { strcpy(err, "no srp_B"); return -1; }
+    B = sb.p; Blen = sb.len;
+    if (tl_get(p, plen, ctor, "srp_id", &sid) != 0) { strcpy(err, "no srp_id"); return -1; }
+    srp_id = sid.i;
+
+    if (tg_srp_check(pb, plen2, g, salt1, s1len, salt2, s2len, B, Blen, password, A, M1) != 0) {
+        strcpy(err, "SRP computation failed");
+        return -1;
+    }
+
+    w.n = 0;
+    tw_u32(&w, 0xd18b4d16);      /* auth.checkPassword */
+    tw_u32(&w, 0xd27ff082);      /* inputCheckPasswordSRP */
+    tw_i64(&w, srp_id);
+    tw_str(&w, A, 256);
+    tw_str(&w, M1, 32);
+    if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return -1;
+    if (err_or_ok(resp, rlen, err, errlen)) return -1;
+    memcpy(&ctor, resp, 4);
+    if (ctor != 0x2ea2c0d4) { sprintf(err, "unexpected checkPassword %08x", ctor); return -1; }
+    return 0;
+}
+

@@ -1,0 +1,10 @@
+Third-party components
+======================
+
+- TL schema in docs/telegram_api.tl and docs/td_version.h come from TDLib
+  (https://github.com/tdlib/td), Boost Software License 1.0.
+- src/tg/puff.c and src/tg/puff.h come from zlib contrib (puff),
+  Copyright (C) Mark Adler, zlib license.
+- The AIM sound effects and the AOL-style running-man logo are trademarks of
+  their respective owners and are NOT covered by the MIT license. Remove
+  res/sounds if you need a fully license-clean distribution.

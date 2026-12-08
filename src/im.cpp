@@ -1,0 +1,922 @@
+/* im.cpp - Instant Message windows, chat view, sign-on window */
+#include "ui.h"
+#include "tg/tg_client.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+#define MAX_IMS 8
+
+struct ImWin {
+    HWND hwnd;
+    HWND chat;
+    HWND input;
+    HWND send;
+    int  contact;
+    int  used;
+    BOOL bold, italic, underline;
+};
+
+static ImWin g_im[MAX_IMS];
+static int   g_nIm = 0;
+static int   g_chatScroll[MAX_CONTACTS];
+static BOOL  g_chatStick[MAX_CONTACTS];
+static HWND  g_hLogin = 0;
+static WNDPROC g_oldEditProc = 0;
+static WCHAR g_iniPath[MAX_PATH];
+
+static const WCHAR* IniPath(void)
+{
+    if (!g_iniPath[0]) {
+        WCHAR* p;
+        GetModuleFileNameW(NULL, g_iniPath, MAX_PATH);
+        p = wcsrchr(g_iniPath, L'\\');
+        if (p) p[1] = 0;
+        lstrcatW(g_iniPath, L"aimtg.ini");
+    }
+    return g_iniPath;
+}
+
+/* ------------------------------------------------------------------ text help */
+
+static int ChatLineH(HDC dc)
+{
+    TEXTMETRICW tm;
+    SelectObject(dc, g_fChat);
+    GetTextMetricsW(dc, &tm);
+    return tm.tmHeight + 3;
+}
+
+/* Wrap a chunk of text into maxw; returns chars consumed, writes line */
+static int WrapChunk(HDC dc, const WCHAR* s, int maxw, WCHAR* out, int cap)
+{
+    int n = lstrlenW(s);
+    int i, cut = 0;
+    SIZE sz;
+
+    if (n <= 0) { if (cap > 0) out[0] = 0; return 0; }
+
+    for (i = 1; i <= n; i++) {
+        GetTextExtentPoint32W(dc, s, i, &sz);
+        if (sz.cx > maxw) {
+            cut = i - 1;
+            if (cut < 1) cut = 1;
+            {
+                int j;
+                for (j = cut; j > 0; j--) {
+                    if (s[j - 1] == L' ') { cut = j; break; }
+                }
+            }
+            break;
+        }
+        cut = i;
+    }
+    if (cut > cap - 1) cut = cap - 1;
+    if (cut < 1) cut = 1;
+
+    lstrcpynW(out, s, cut + 1);
+    return cut;
+}
+
+/* Draw one message, return new y. draw=FALSE only measures. */
+static int DrawMessage(HDC dc, int x, int y, int w, const Msg* m, BOOL draw)
+{
+    int lh = ChatLineH(dc);
+    WCHAR head[64];
+
+    if (m->sys) {
+        RECT r;
+        int h;
+        HGDIOBJ old = SelectObject(dc, g_fChat);
+        SetTextColor(dc, RGB(120, 120, 120));
+        SetRect(&r, x, y, x + w, y + 400);
+        h = DrawTextW(dc, m->text, -1, &r,
+                      DT_CENTER | DT_WORDBREAK | DT_NOPREFIX |
+                      (draw ? 0 : DT_CALCRECT));
+        SelectObject(dc, old);
+        return y + h + 6;
+    }
+
+    wsprintfW(head, L"[%02d:%02d] ", m->t.wHour, m->t.wMinute);
+    {
+        SIZE sh, sn;
+        WCHAR nm[80];
+        int nx, ny;
+        const WCHAR* p;
+        int firstW;
+        BOOL first = TRUE;
+
+        SelectObject(dc, g_fChat);
+        GetTextExtentPoint32W(dc, head, lstrlenW(head), &sh);
+
+        wsprintfW(nm, L"%s:", m->from);
+        SelectObject(dc, g_fChatBold);
+        GetTextExtentPoint32W(dc, nm, lstrlenW(nm), &sn);
+
+        if (draw) {
+            SetBkMode(dc, TRANSPARENT);
+            SelectObject(dc, g_fChat);
+            SetTextColor(dc, RGB(128, 128, 128));
+            TextOutW(dc, x, y, head, lstrlenW(head));
+            SelectObject(dc, g_fChatBold);
+            SetTextColor(dc, m->out ? C_RED : C_BLUE);
+            TextOutW(dc, x + sh.cx, y, nm, lstrlenW(nm));
+        }
+
+        nx = x + sh.cx + sn.cx;
+        ny = y;
+        p = m->text;
+        firstW = w - (sh.cx + sn.cx);
+        if (firstW < 40) {
+            firstW = w - 14;
+            nx = x + 14;
+            ny = y + lh;
+        }
+
+        while (*p) {
+            WCHAR line[1200];
+            int maxw = first ? firstW : (w - 14);
+            int used;
+            if (maxw < 40) maxw = 40;
+            used = WrapChunk(dc, p, maxw, line, 1200);
+            if (used <= 0) break;
+            if (draw) {
+                SelectObject(dc, g_fChat);
+                SetTextColor(dc, C_TEXT);
+                TextOutW(dc, first ? nx : x + 14, ny, line, lstrlenW(line));
+            }
+            p += used;
+            while (*p == L' ') p++;
+            ny += lh;
+            first = FALSE;
+        }
+        if (ny == y) ny += lh;
+        return ny + 5;
+    }
+}
+
+static int ChatTotalH(HDC dc, int w, int contact)
+{
+    int y = 8, i;
+    for (i = 0; i < g_hist[contact].n; i++)
+        y = DrawMessage(dc, 8, y, w, &g_hist[contact].v[i], FALSE);
+    return y + 8;
+}
+
+/* ------------------------------------------------------------------ chat window */
+
+LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    int contact = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT cr;
+        HDC mem;
+        HBITMAP bmp, ob;
+        int i, y;
+        int totalH, maxScroll, pageH;
+
+        GetClientRect(hwnd, &cr);
+        if (contact < 0 || contact >= g_nContacts) {
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+
+        mem = CreateCompatibleDC(dc);
+        bmp = CreateCompatibleBitmap(dc, cr.right > 0 ? cr.right : 1,
+                                     cr.bottom > 0 ? cr.bottom : 1);
+        ob = (HBITMAP)SelectObject(mem, bmp);
+
+        SetDCBrushColor(mem, C_LISTBG);
+        FillRect(mem, &cr, (HBRUSH)GetStockObject(DC_BRUSH));
+
+        totalH = ChatTotalH(mem, cr.right - 16, contact);
+        pageH = cr.bottom;
+        maxScroll = totalH - pageH;
+        if (maxScroll < 0) maxScroll = 0;
+
+        if (g_chatStick[contact]) g_chatScroll[contact] = maxScroll;
+        if (g_chatScroll[contact] > maxScroll) g_chatScroll[contact] = maxScroll;
+        if (g_chatScroll[contact] < 0) g_chatScroll[contact] = 0;
+
+        y = 8 - g_chatScroll[contact];
+        for (i = 0; i < g_hist[contact].n; i++) {
+            y = DrawMessage(mem, 8, y, cr.right - 16, &g_hist[contact].v[i], TRUE);
+            if (y > cr.bottom + 200) break;
+        }
+
+        BitBlt(dc, 0, 0, cr.right, cr.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, ob);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+
+        {
+            SCROLLINFO si;
+            ZeroMemory(&si, sizeof(si));
+            si.cbSize = sizeof(si);
+            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            si.nMin = 0;
+            si.nMax = totalH;
+            si.nPage = pageH;
+            si.nPos = g_chatScroll[contact];
+            SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SIZE:
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    case WM_MOUSEWHEEL: {
+        int d = (short)HIWORD(wp);
+        if (contact >= 0 && contact < g_nContacts) {
+            g_chatScroll[contact] -= (d / WHEEL_DELTA) * 3 * 15;
+            if (g_chatScroll[contact] < 0) g_chatScroll[contact] = 0;
+            g_chatStick[contact] = FALSE;
+        }
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    case WM_VSCROLL: {
+        SCROLLINFO si;
+        int pos;
+        if (contact < 0 || contact >= g_nContacts) return 0;
+        pos = g_chatScroll[contact];
+        switch (LOWORD(wp)) {
+        case SB_LINEUP:   pos -= 16; break;
+        case SB_LINEDOWN: pos += 16; break;
+        case SB_PAGEUP:   pos -= 100; break;
+        case SB_PAGEDOWN: pos += 100; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION:
+            ZeroMemory(&si, sizeof(si));
+            si.cbSize = sizeof(si);
+            si.fMask = SIF_TRACKPOS;
+            GetScrollInfo(hwnd, SB_VERT, &si);
+            pos = si.nTrackPos;
+            break;
+        }
+        g_chatScroll[contact] = pos;
+        if (g_chatScroll[contact] < 0) g_chatScroll[contact] = 0;
+        g_chatStick[contact] = FALSE;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* ------------------------------------------------------------------ edit subclass */
+
+static LRESULT CALLBACK ImEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_KEYDOWN && wp == VK_RETURN &&
+        !(GetKeyState(VK_SHIFT) & 0x8000)) {
+        SendMessageW(GetParent(hwnd), WM_COMMAND,
+                     MAKEWPARAM(IDC_SEND, BN_CLICKED), 0);
+        return 0;
+    }
+    return CallWindowProcW(g_oldEditProc, hwnd, msg, wp, lp);
+}
+
+/* ------------------------------------------------------------------ IM window */
+
+static ImWin* SlotOf(HWND hwnd)
+{
+    int slot = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (slot < 0 || slot >= MAX_IMS) return NULL;
+    return &g_im[slot];
+}
+
+BOOL IsImOpen(int contact)
+{
+    int i;
+    for (i = 0; i < MAX_IMS; i++)
+        if (g_im[i].used && g_im[i].contact == contact && IsWindow(g_im[i].hwnd))
+            return TRUE;
+    return FALSE;
+}
+
+void ImDeliver(int contact)
+{
+    int i;
+    for (i = 0; i < MAX_IMS; i++) {
+        if (g_im[i].used && g_im[i].contact == contact && IsWindow(g_im[i].hwnd)) {
+            g_chatStick[contact] = TRUE;
+            g_contacts[contact].unread = 0;
+            InvalidateRect(g_im[i].chat, NULL, FALSE);
+            FlashWindow(g_im[i].hwnd, TRUE);
+            return;
+        }
+    }
+}
+
+static void SendCurrent(ImWin* w)
+{
+    WCHAR buf[1300];
+    int len;
+    if (!w || !IsWindow(w->input)) return;
+    GetWindowTextW(w->input, buf, 1200);
+    len = lstrlenW(buf);
+    if (len == 0) return;
+
+    if (g_useTelegram && g_contacts[w->contact].tg_type) {
+        if (TgSend(w->contact, buf) != 0) return;
+        SetWindowTextW(w->input, L"");
+        g_chatStick[w->contact] = TRUE;
+        TgLoadHistory(w->contact);
+        InvalidateRect(w->chat, NULL, FALSE);
+        SoundPlay(IDW_IMSEND);
+        InvalidateRect(w->hwnd, NULL, FALSE);
+        SetFocus(w->input);
+        return;
+    }
+
+    AddHistory(w->contact, g_myName, buf, TRUE, FALSE);
+    g_chatStick[w->contact] = TRUE;
+    InvalidateRect(w->chat, NULL, FALSE);
+    SetWindowTextW(w->input, L"");
+    SoundPlay(IDW_IMSEND);
+    InvalidateRect(w->hwnd, NULL, FALSE);
+    SetFocus(w->input);
+}
+
+static void LayoutIm(ImWin* w)
+{
+    RECT r;
+    int inputH = 54, bottomH = 28;
+    int inputY, chatH;
+    GetClientRect(w->hwnd, &r);
+
+    inputY = r.bottom - bottomH - inputH - 6;
+    chatH = inputY - 6 - 32;
+    if (chatH < 40) chatH = 40;
+
+    MoveWindow(w->chat, 4, 32, r.right - 8, chatH, TRUE);
+    MoveWindow(w->input, 4, inputY, r.right - 8, inputH, TRUE);
+    MoveWindow(w->send, r.right - 4 - 84, r.bottom - bottomH, 84, 22, TRUE);
+}
+
+static void DrawToolbar(ImWin* w, HDC dc, RECT r)
+{
+    static const struct { int x, w; const WCHAR* cap; } tb[] = {
+        { 4, 22, L"B" }, { 28, 22, L"I" }, { 52, 22, L"U" },
+        { 78, 22, L"A" }, { 104, 26, L":)" }, { 134, 46, L"Warn" }
+    };
+    int i;
+    BOOL pressed[7];
+
+    pressed[0] = w->bold;
+    pressed[1] = w->italic;
+    pressed[2] = w->underline;
+    pressed[3] = pressed[4] = pressed[5] = FALSE;
+
+    for (i = 0; i < 6; i++) {
+        RECT b;
+        SetRect(&b, tb[i].x, 4, tb[i].x + tb[i].w, 26);
+        DrawButtonFace(dc, b, FALSE, FALSE);
+        if (pressed[i]) {
+            RECT in;
+            SetRect(&in, b.left + 2, b.top + 2, b.right - 2, b.bottom - 2);
+            DrawButtonFace(dc, in, TRUE, FALSE);
+        }
+        SelectObject(dc, g_fUIBold);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, C_TEXT);
+        DrawTextW(dc, tb[i].cap, -1, &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    (void)r;
+}
+
+LRESULT CALLBACK ImWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    ImWin* w = SlotOf(hwnd);
+
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        int slot = (int)(INT_PTR)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, slot);
+        w = &g_im[slot];
+        w->hwnd = hwnd;
+        w->used = TRUE;
+        w->bold = w->italic = w->underline = FALSE;
+
+        w->chat = CreateWindowExW(0, L"AimChat", L"",
+                                  WS_CHILD | WS_VISIBLE | WS_VSCROLL,
+                                  4, 32, 400, 200, hwnd, NULL, g_hInst, NULL);
+        SetWindowLongPtrW(w->chat, GWLP_USERDATA, (LONG_PTR)w->contact);
+
+        w->input = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP |
+                                   ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+                                   4, 200, 400, 54, hwnd, (HMENU)(INT_PTR)IDC_INPUT,
+                                   g_hInst, NULL);
+        SendMessageW(w->input, WM_SETFONT, (WPARAM)g_fChat, TRUE);
+        SendMessageW(w->input, EM_SETLIMITTEXT, 1024, 0);
+        g_oldEditProc = (WNDPROC)SetWindowLongPtrW(w->input, GWLP_WNDPROC,
+                                                   (LONG_PTR)ImEditProc);
+
+        w->send = CreateAimButton(hwnd, IDC_SEND, L"Send", 300, 300, 84, 22);
+        SendMessageW(w->send, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+
+        {
+            WCHAR t[120];
+            wsprintfW(t, L"%s - Instant Message", g_contacts[w->contact].name);
+            SetWindowTextW(hwnd, t);
+        }
+        g_chatStick[w->contact] = TRUE;
+        PostMessageW(hwnd, WM_SIZE, 0, 0);
+        return 0;
+    }
+    case WM_SIZE:
+        if (w) LayoutIm(w);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* mm = (MINMAXINFO*)lp;
+        mm->ptMinTrackSize.x = 380;
+        mm->ptMinTrackSize.y = 300;
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLOREDIT:
+        SetTextColor((HDC)wp, C_TEXT);
+        SetBkColor((HDC)wp, C_LISTBG);
+        return (LRESULT)g_hbrListBg;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        HDC pdc = dc, mem;
+        HBITMAP bmp, ob;
+        RECT r, tb;
+        WCHAR cnt[32];
+        int len;
+
+        GetClientRect(hwnd, &r);
+        mem = CreateCompatibleDC(pdc);
+        bmp = CreateCompatibleBitmap(pdc, r.right > 0 ? r.right : 1, r.bottom > 0 ? r.bottom : 1);
+        ob = (HBITMAP)SelectObject(mem, bmp);
+        dc = mem;
+
+        SetDCBrushColor(dc, C_FACE);
+        FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+
+        SetRect(&tb, 0, 0, r.right, 30);
+        FillBevel(dc, tb, TRUE);
+        if (w) DrawToolbar(w, dc, tb);
+
+        {
+            RECT hb;
+            SetRect(&hb, 0, 30, r.right, 34);
+            SetDCBrushColor(dc, C_FACE);
+            FillRect(dc, &hb, (HBRUSH)GetStockObject(DC_BRUSH));
+            SetDCBrushColor(dc, C_SHADOW);
+            SetRect(&hb, 0, 33, r.right, 34);
+            FillRect(dc, &hb, (HBRUSH)GetStockObject(DC_BRUSH));
+        }
+
+        SelectObject(dc, g_fSmall);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, C_GRAYTXT);
+
+        len = w ? GetWindowTextLengthW(w->input) : 0;
+        wsprintfW(cnt, L"%d/1024", len);
+        {
+            RECT cr;
+            SetRect(&cr, 6, r.bottom - 28 + 4, 120, r.bottom - 4);
+            DrawTextW(dc, cnt, -1, &cr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
+        {
+            RECT cr;
+            SetRect(&cr, 130, r.bottom - 28 + 4, r.right - 96, r.bottom - 4);
+            if (w && g_contacts[w->contact].status == ST_AWAY)
+                DrawTextW(dc, L"(away) - messages still arrive", -1, &cr,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
+        BitBlt(pdc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, ob);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (!w) break;
+        if (LOWORD(wp) == IDC_SEND) {
+            SendCurrent(w);
+            return 0;
+        }
+        if (LOWORD(wp) == IDC_INPUT && HIWORD(wp) == EN_CHANGE) {
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        break;
+    case WM_LBUTTONDOWN: {
+        int mx = (short)LOWORD(lp);
+        int my = (short)HIWORD(lp);
+        if (my <= 30 && w) {
+            if (mx >= 4 && mx < 26) w->bold = !w->bold;
+            else if (mx >= 28 && mx < 50) w->italic = !w->italic;
+            else if (mx >= 52 && mx < 74) w->underline = !w->underline;
+            else if (mx >= 104 && mx < 130) {
+                SendMessageW(w->input, EM_REPLACESEL, TRUE, (LPARAM)L":)");
+                SetFocus(w->input);
+            } else if (mx >= 134 && mx < 180) {
+                MessageBoxW(hwnd, L"Warn недоступен. AIM 2003 скучает по тебе.",
+                            L"AIM", MB_OK | MB_ICONINFORMATION);
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE && w) {
+            MarkRead(w->contact);
+            SetFocus(w->input);
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY: {
+        int slot = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (slot >= 0 && slot < MAX_IMS) {
+            g_im[slot].used = FALSE;
+            g_im[slot].hwnd = 0;
+        }
+        if (g_nIm > 0) g_nIm--;
+        return 0;
+    }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void CreateImWindow(int contact)
+{
+    int slot = -1, i;
+    WCHAR t[120];
+    HWND h;
+
+    if (contact < 0 || contact >= g_nContacts) return;
+    for (i = 0; i < MAX_IMS; i++) {
+        if (g_im[i].used && g_im[i].contact == contact && IsWindow(g_im[i].hwnd)) {
+            ShowWindow(g_im[i].hwnd, SW_SHOW);
+            SetForegroundWindow(g_im[i].hwnd);
+            g_chatStick[contact] = TRUE;
+            InvalidateRect(g_im[i].chat, NULL, FALSE);
+            return;
+        }
+    }
+    for (i = 0; i < MAX_IMS; i++)
+        if (!g_im[i].used) { slot = i; break; }
+    if (slot < 0) slot = 0;
+
+    ZeroMemory(&g_im[slot], sizeof(g_im[slot]));
+    g_im[slot].contact = contact;
+
+    wsprintfW(t, L"%s - Instant Message", g_contacts[contact].name);
+    h = CreateWindowExW(0, L"AimIm", t, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                        CW_USEDEFAULT, CW_USEDEFAULT, 560, 420,
+                        NULL, NULL, g_hInst, (LPVOID)(INT_PTR)slot);
+    if (!h) return;
+
+    g_nIm++;
+    ShowWindow(h, SW_SHOW);
+    UpdateWindow(h);
+    SetFocus(g_im[slot].input);
+    MarkRead(contact);
+    InvalidateRect(g_im[slot].chat, NULL, FALSE);
+}
+
+void DestroyAllIm(void)
+{
+    int i;
+    for (i = 0; i < MAX_IMS; i++) {
+        if (g_im[i].used && IsWindow(g_im[i].hwnd))
+            DestroyWindow(g_im[i].hwnd);
+        g_im[i].used = FALSE;
+    }
+}
+
+/* ------------------------------------------------------------------ login */
+
+static int g_loginState = 0;
+static char g_codeHash[256];
+static TgClient g_loginTg;
+
+static void LoginSessPath(char* out, int cap)
+{
+    WCHAR d[MAX_PATH];
+    WCHAR* p;
+    char a[MAX_PATH];
+    GetModuleFileNameW(NULL, d, MAX_PATH);
+    p = wcsrchr(d, L'\\');
+    if (p) p[1] = 0;
+    WideCharToMultiByte(CP_ACP, 0, d, -1, a, MAX_PATH, NULL, NULL);
+    strncpy(out, a, cap - 1);
+    out[cap - 1] = 0;
+    strncat(out, "login.session", cap - strlen(out) - 1);
+}
+
+static void LoginCachePathW(WCHAR* out, int cap)
+{
+    WCHAR d[MAX_PATH];
+    WCHAR* p;
+    GetModuleFileNameW(NULL, d, MAX_PATH);
+    p = wcsrchr(d, L'\\');
+    if (p) p[1] = 0;
+    lstrcpynW(out, d, cap);
+    lstrcatW(out, L"dialogs.cache");
+}
+
+static void LoginErr(HWND hwnd, const WCHAR* title, const char* err)
+{
+    WCHAR w[512];
+    MultiByteToWideChar(CP_UTF8, 0, err, -1, w, 500);
+    MessageBoxW(hwnd, w, title, MB_OK | MB_ICONWARNING);
+}
+
+static void LoginDone(HWND hwnd)
+{
+    WCHAR cache[MAX_PATH];
+    tg_close(&g_loginTg);
+    LoginCachePathW(cache, MAX_PATH);
+    DeleteFileW(cache);
+    if (g_hMain) DestroyWindow(g_hMain);
+    TgShutdown();
+    DestroyWindow(hwnd);
+    if (!TgInit()) {
+        WCHAR st[300];
+        lstrcpynW(st, g_tgStatus[0] ? g_tgStatus : L"Login OK, but session init failed", 300);
+        MessageBoxW(NULL, st, L"AIMgram", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    CreateMainWindow();
+}
+
+static void LoginSignOn(HWND hwnd)
+{
+    WCHAR apiid[32], apihash[128], phone[64], code[80];
+    char a_id[32], a_hash[128], a_phone[80], a_code[80];
+    char err[256];
+    char sess[MAX_PATH];
+    int api_id, needpw = 0;
+
+    GetDlgItemTextW(hwnd, IDC_APIID, apiid, 32);
+    GetDlgItemTextW(hwnd, IDC_APIHASH, apihash, 128);
+    GetDlgItemTextW(hwnd, IDC_PHONE, phone, 64);
+    WideCharToMultiByte(CP_UTF8, 0, apiid, -1, a_id, sizeof(a_id), NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, apihash, -1, a_hash, sizeof(a_hash), NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, phone, -1, a_phone, sizeof(a_phone), NULL, NULL);
+    api_id = atoi(a_id);
+    LoginSessPath(sess, MAX_PATH);
+
+    if (g_loginState == 0) {
+        WCHAR ini[MAX_PATH], d[MAX_PATH], v[16];
+        if (!api_id || !a_hash[0]) {
+            MessageBoxW(hwnd, L"Нужны api_id и api_hash с my.telegram.org.\nМожно пока нажать Demo.",
+                        L"AIMgram", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (!a_phone[0]) {
+            MessageBoxW(hwnd, L"Введи номер телефона в формате +375...", L"AIMgram", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        GetModuleFileNameW(NULL, d, MAX_PATH);
+        {
+            WCHAR* q = wcsrchr(d, L'\\');
+            if (q) q[1] = 0;
+        }
+        lstrcpyW(ini, d); lstrcatW(ini, L"aimtg.ini");
+        wsprintfW(v, L"%d", api_id);
+        WritePrivateProfileStringW(L"telegram", L"api_id", v, ini);
+        WritePrivateProfileStringW(L"telegram", L"api_hash", apiid, ini);
+        WritePrivateProfileStringW(L"telegram", L"api_hash", apihash, ini);
+
+        SetDlgItemTextW(hwnd, IDC_HINT, L"Connecting to Telegram...");
+        UpdateWindow(hwnd);
+        if (tg_login_send(&g_loginTg, sess, api_id, a_hash, a_phone,
+                          g_codeHash, sizeof(g_codeHash), err, sizeof(err)) != 0) {
+            SetDlgItemTextW(hwnd, IDC_HINT, L"Telegram: phone in +7..., code arrives in the app.");
+            LoginErr(hwnd, L"Send code failed", err);
+            return;
+        }
+        g_loginState = 1;
+        SetDlgItemTextW(hwnd, IDC_CODE_LABEL, L"Code:");
+        SetDlgItemTextW(hwnd, IDC_HINT, L"Code sent. Check Telegram and type it below.");
+        SetDlgItemTextW(hwnd, IDC_CODE, L"");
+        SetFocus(GetDlgItem(hwnd, IDC_CODE));
+        return;
+    }
+
+    GetDlgItemTextW(hwnd, IDC_CODE, code, 80);
+    WideCharToMultiByte(CP_UTF8, 0, code, -1, a_code, sizeof(a_code), NULL, NULL);
+
+    if (g_loginState == 1) {
+        if (tg_login_code(&g_loginTg, sess, api_id, a_phone, g_codeHash, a_code,
+                          &needpw, err, sizeof(err)) != 0) {
+            LoginErr(hwnd, L"Sign in failed", err);
+            return;
+        }
+        if (needpw) {
+            g_loginState = 2;
+            SetDlgItemTextW(hwnd, IDC_CODE_LABEL, L"Cloud password:");
+            SetDlgItemTextW(hwnd, IDC_HINT, L"Two-step verification password:");
+            SetDlgItemTextW(hwnd, IDC_CODE, L"");
+            SetFocus(GetDlgItem(hwnd, IDC_CODE));
+            return;
+        }
+        LoginDone(hwnd);
+        return;
+    }
+
+    if (g_loginState == 2) {
+        if (tg_login_password(&g_loginTg, sess, api_id, a_code, err, sizeof(err)) != 0) {
+            LoginErr(hwnd, L"Password check failed", err);
+            return;
+        }
+        LoginDone(hwnd);
+    }
+}
+
+static void LoginDemo(HWND hwnd)
+{
+    WCHAR name[64];
+    GetDlgItemTextW(hwnd, IDC_PHONE, name, 64);
+    if (name[0]) {
+        int i;
+        for (i = 0; name[i]; i++)
+            if (name[i] == L'+' || name[i] == L' ' || name[i] == L'-' || name[i] == L'(' || name[i] == L')')
+                name[i] = L'_';
+        lstrcpynW(g_myName, name, 64);
+    }
+    WritePrivateProfileStringW(L"aim", L"name", g_myName, IniPath());
+    g_demo = TRUE;
+    CreateMainWindow();
+    DestroyWindow(hwnd);
+}
+
+LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE: {
+        HWND e;
+        g_hLogin = hwnd;
+        g_loginState = 0;
+
+        CreateWindowExW(0, L"STATIC", L"Screen Name / Phone:", WS_CHILD | WS_VISIBLE,
+                        12, 74, 122, 18, hwnd, NULL, g_hInst, NULL);
+        e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                            138, 70, 214, 22, hwnd, (HMENU)(INT_PTR)IDC_PHONE, g_hInst, NULL);
+        SendMessageW(e, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+
+        CreateWindowExW(0, L"STATIC", L"Password / Code:", WS_CHILD | WS_VISIBLE,
+                        12, 102, 122, 18, hwnd, (HMENU)(INT_PTR)IDC_CODE_LABEL, g_hInst, NULL);
+        e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
+                            138, 98, 214, 22, hwnd, (HMENU)(INT_PTR)IDC_CODE, g_hInst, NULL);
+        SendMessageW(e, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+
+        CreateWindowExW(0, L"BUTTON", L"Save password",
+                        WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                        126, 124, 120, 18, hwnd, (HMENU)(INT_PTR)IDC_SAVEPASS, g_hInst, NULL);
+
+        CreateWindowExW(0, L"STATIC",
+                        L"Telegram: phone in +7..., code arrives in the app.",
+                        WS_CHILD | WS_VISIBLE, 12, 148, 340, 16, hwnd, (HMENU)(INT_PTR)IDC_HINT, g_hInst, NULL);
+
+        CreateWindowExW(0, L"STATIC", L"advanced:", WS_CHILD | WS_VISIBLE,
+                        12, 174, 60, 16, hwnd, NULL, g_hInst, NULL);
+        CreateWindowExW(0, L"STATIC", L"api_id:", WS_CHILD | WS_VISIBLE,
+                        12, 196, 50, 16, hwnd, NULL, g_hInst, NULL);
+        e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER,
+                            70, 192, 70, 22, hwnd, (HMENU)(INT_PTR)IDC_APIID, g_hInst, NULL);
+        SendMessageW(e, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+
+        CreateWindowExW(0, L"STATIC", L"api_hash:", WS_CHILD | WS_VISIBLE,
+                        12, 222, 54, 16, hwnd, NULL, g_hInst, NULL);
+        e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                            70, 218, 282, 22, hwnd, (HMENU)(INT_PTR)IDC_APIHASH, g_hInst, NULL);
+        SendMessageW(e, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+
+        CreateAimButton(hwnd, IDC_SIGNON, L"Sign On", 52, 258, 84, 24);
+        CreateAimButton(hwnd, IDC_DEMO, L"Demo", 144, 258, 84, 24);
+        CreateAimButton(hwnd, IDC_CANCEL, L"Cancel", 236, 258, 84, 24);
+
+        {
+            WCHAR v[80];
+            GetPrivateProfileStringW(L"telegram", L"api_id", L"", v, 80, IniPath());
+            SetDlgItemTextW(hwnd, IDC_APIID, v);
+            GetPrivateProfileStringW(L"telegram", L"api_hash", L"", v, 80, IniPath());
+            SetDlgItemTextW(hwnd, IDC_APIHASH, v);
+            GetPrivateProfileStringW(L"aim", L"name", L"", v, 80, IniPath());
+            if (v[0]) lstrcpynW(g_myName, v, 64);
+        }
+
+        {
+            HWND c = GetWindow(hwnd, GW_CHILD);
+            while (c) {
+                WCHAR cls[32];
+                GetClassNameW(c, cls, 32);
+                if (!lstrcmpiW(cls, L"STATIC") || !lstrcmpiW(cls, L"BUTTON"))
+                    SendMessageW(c, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+                c = GetWindow(c, GW_HWNDNEXT);
+            }
+        }
+        PostMessageW(hwnd, WM_SIZE, 0, 0);
+        return 0;
+    }
+    case WM_SIZE: {
+        RECT r;
+        GetClientRect(hwnd, &r);
+        MoveWindow(GetDlgItem(hwnd, IDC_PHONE), 138, 70, r.right - 150, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_CODE), 138, 98, r.right - 150, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_APIHASH), 70, 218, r.right - 82, 22, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_SIGNON), 52, r.bottom - 36, 84, 24, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_DEMO), 144, r.bottom - 36, 84, 24, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), 236, r.bottom - 36, 84, 24, TRUE);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLOREDIT:
+        SetTextColor((HDC)wp, C_TEXT);
+        SetBkColor((HDC)wp, C_LISTBG);
+        return (LRESULT)g_hbrListBg;
+    case WM_CTLCOLORSTATIC:
+        SetBkColor((HDC)wp, C_FACE);
+        SetTextColor((HDC)wp, C_TEXT);
+        return (LRESULT)g_hbrFace;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT r, br;
+        GetClientRect(hwnd, &r);
+        SetDCBrushColor(dc, C_FACE);
+        FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+        SetRect(&br, 0, 0, r.right, 62);
+        DrawBanner(dc, br, TRUE);
+        FillBevelThin(dc, br, TRUE);
+        SelectObject(dc, g_fUI);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, C_TEXT);
+        if (g_tgStatus[0]) {
+            RECT sr;
+            SelectObject(dc, g_fSmall);
+            SetTextColor(dc, RGB(150, 0, 0));
+            SetRect(&sr, 12, r.bottom - 76, r.right - 12, r.bottom - 40);
+            DrawTextW(dc, g_tgStatus, -1, &sr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDC_SIGNON: LoginSignOn(hwnd); return 0;
+        case IDC_DEMO:   LoginDemo(hwnd);   return 0;
+        case IDC_CANCEL: DestroyWindow(hwnd); return 0;
+        }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (g_hLogin == hwnd) g_hLogin = 0;
+        if (!g_hMain) PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void CreateLoginWindow(void)
+{
+    RECT r;
+    int w = 392, h = 330;
+
+    if (g_hLogin && IsWindow(g_hLogin)) {
+        ShowWindow(g_hLogin, SW_SHOW);
+        SetForegroundWindow(g_hLogin);
+        return;
+    }
+
+    SetRect(&r, 0, 0, w, h);
+    AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, FALSE);
+
+    g_hLogin = CreateWindowExW(0, L"AimLogin", L"AIMgram - Sign On",
+                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+                               CW_USEDEFAULT, CW_USEDEFAULT,
+                               r.right - r.left, r.bottom - r.top,
+                               NULL, NULL, g_hInst, NULL);
+    if (!g_hLogin) return;
+    ShowWindow(g_hLogin, SW_SHOW);
+    UpdateWindow(g_hLogin);
+    SetFocus(GetDlgItem(g_hLogin, IDC_PHONE));
+}
