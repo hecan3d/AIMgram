@@ -3,6 +3,7 @@
 #include "tg/tg_client.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <shellapi.h>
 
 #define MAX_IMS 8
 
@@ -603,6 +604,109 @@ void DestroyAllIm(void)
     }
 }
 
+/* ---------------- first time setup wizard ---------------- */
+
+static HWND g_hWizard = 0;
+static int g_wizStep = 0;
+
+static const WCHAR* kWiz1 =
+    L"Step 1 of 2 - get your free API keys\r\n\r\n"
+    L"1. Click \"Open my.telegram.org\" below.\r\n"
+    L"2. Sign in with your phone number (the code arrives in Telegram).\r\n"
+    L"3. Open \"API development tools\".";
+static const WCHAR* kWiz2 =
+    L"Step 2 of 2 - create an application\r\n\r\n"
+    L"App title: AIMgram\r\n"
+    L"Short name: aimgram\r\n"
+    L"Platform: Other\r\n\r\n"
+    L"Press \"Create application\", then copy api_id and api_hash\r\n"
+    L"into the Sign On window.";
+
+static void WizUpdate(HWND hwnd)
+{
+    SetDlgItemTextW(hwnd, IDC_WIZ_TEXT, g_wizStep ? kWiz2 : kWiz1);
+    SetDlgItemTextW(hwnd, IDC_WIZ_NEXT, g_wizStep ? L"Finish" : L"Next >");
+}
+
+LRESULT CALLBACK WizardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE: {
+        HWND t;
+        g_wizStep = 0;
+        t = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+                            12, 62, 436, 150, hwnd, (HMENU)(INT_PTR)IDC_WIZ_TEXT, g_hInst, NULL);
+        SendMessageW(t, WM_SETFONT, (WPARAM)g_fUI, TRUE);
+        CreateAimButton(hwnd, IDC_WIZ_OPEN, L"Open my.telegram.org", 12, 236, 180, 24);
+        CreateAimButton(hwnd, IDC_WIZ_NEXT, L"Next >", 270, 236, 84, 24);
+        CreateAimButton(hwnd, IDC_WIZ_CLOSE, L"Close", 362, 236, 84, 24);
+        WizUpdate(hwnd);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLORSTATIC:
+        SetBkColor((HDC)wp, C_FACE);
+        SetTextColor((HDC)wp, C_TEXT);
+        return (LRESULT)g_hbrFace;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT r, br;
+        GetClientRect(hwnd, &r);
+        SetDCBrushColor(dc, C_FACE);
+        FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+        SetRect(&br, 0, 0, r.right, 54);
+        DrawBanner(dc, br, TRUE);
+        FillBevelThin(dc, br, TRUE);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDC_WIZ_OPEN:
+            ShellExecuteW(hwnd, L"open", L"https://my.telegram.org", NULL, NULL, SW_SHOWNORMAL);
+            return 0;
+        case IDC_WIZ_NEXT:
+            if (g_wizStep == 0) { g_wizStep = 1; WizUpdate(hwnd); }
+            else DestroyWindow(hwnd);
+            return 0;
+        case IDC_WIZ_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (g_hWizard == hwnd) g_hWizard = 0;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void CreateWizard(HWND parent)
+{
+    RECT r;
+    SetRect(&r, 0, 0, 470, 300);
+    AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE);
+    if (g_hWizard && IsWindow(g_hWizard)) {
+        ShowWindow(g_hWizard, SW_SHOW);
+        SetForegroundWindow(g_hWizard);
+        return;
+    }
+    g_hWizard = CreateWindowExW(0, L"AimWizard", L"AIMgram - First Time Setup",
+                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+                                CW_USEDEFAULT, CW_USEDEFAULT,
+                                r.right - r.left, r.bottom - r.top,
+                                parent, NULL, g_hInst, NULL);
+    if (!g_hWizard) return;
+    ShowWindow(g_hWizard, SW_SHOW);
+    UpdateWindow(g_hWizard);
+}
+
+
 /* ------------------------------------------------------------------ login */
 
 static int g_loginState = 0;
@@ -890,6 +994,7 @@ LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         390, 90, 178, 190, hwnd, (HMENU)(INT_PTR)IDC_SESSIONS, g_hInst, NULL);
         CreateAimButton(hwnd, IDC_USESESS, L"Use", 390, 258, 84, 22);
         CreateAimButton(hwnd, IDC_DELSESS, L"Delete", 482, 258, 84, 22);
+        CreateAimButton(hwnd, IDC_GUIDE, L"Setup guide", 290, 244, 92, 22);
         LoginFillSessions(hwnd);
 
         {
@@ -966,6 +1071,7 @@ LRESULT CALLBACK LoginWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_SIGNON: LoginSignOn(hwnd); return 0;
         case IDC_DEMO:   LoginDemo(hwnd);   return 0;
         case IDC_CANCEL: DestroyWindow(hwnd); return 0;
+        case IDC_GUIDE: CreateWizard(hwnd); return 0;
         case IDC_USESESS: LoginUseSession(hwnd); return 0;
         case IDC_DELSESS: LoginDeleteSession(hwnd); return 0;
         case IDC_SESSIONS:
@@ -1006,5 +1112,7 @@ void CreateLoginWindow(void)
     if (!g_hLogin) return;
     ShowWindow(g_hLogin, SW_SHOW);
     UpdateWindow(g_hLogin);
+    if (GetPrivateProfileIntW(L"telegram", L"api_id", 0, IniPath()) == 0)
+        CreateWizard(g_hLogin);
     SetFocus(GetDlgItem(g_hLogin, IDC_PHONE));
 }

@@ -1380,6 +1380,14 @@ void RegisterAimClasses(void)
     RegisterClassExW(&wc);
 
     wc.style = 0;
+    wc.lpfnWndProc = WizardProc;
+    wc.lpszClassName = L"AimWizard";
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.hIcon = LoadIconW(g_hInst, MAKEINTRESOURCEW(IDI_APP));
+    wc.cbWndExtra = 0;
+    RegisterClassExW(&wc);
+
+    wc.style = 0;
     wc.lpfnWndProc = AimButtonProc;
     wc.lpszClassName = L"AimBtn";
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);

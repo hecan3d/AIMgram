@@ -123,6 +123,8 @@ void BuddyChanged(void);
 /* im.cpp */
 void CreateImWindow(int contact);
 void CreateLoginWindow(void);
+void CreateWizard(HWND parent);
+LRESULT CALLBACK WizardProc(HWND, UINT, WPARAM, LPARAM);
 void DestroyAllIm(void);
 BOOL IsImOpen(int contact);
 void ImDeliver(int contact);

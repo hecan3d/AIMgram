@@ -42,6 +42,11 @@
 #define IDC_SESSIONS       2012
 #define IDC_USESESS        2013
 #define IDC_DELSESS        2014
+#define IDC_GUIDE          2015
+#define IDC_WIZ_TEXT       3001
+#define IDC_WIZ_OPEN       3002
+#define IDC_WIZ_NEXT       3003
+#define IDC_WIZ_CLOSE      3004
 #define IDC_INPUT          2100
 #define IDC_SEND           2101
 #define IDC_CLOSEIM        2102
