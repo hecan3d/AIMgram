@@ -13,7 +13,9 @@ no .NET/Electron, MTProto 2.0 implemented from scratch.
 - Themes: AIM Classic, XP Luna, Vista Aero, 7 Aero, 8 Metro, 10/11 Fluent, AIM Dark,
   plus Auto (by OS). Theme affects palette, fonts, bevels, tabs and button style.
 - Minimize to tray, tray menu, balloon notifications.
-- Phone login with code and 2FA cloud password (SRP), or saved-session auto-login.\n- Multiple saved accounts in `sessions\\`, a picker on the Sign On screen, and quick switching.
+- Phone login with code and 2FA cloud password (SRP), or saved-session auto-login.
+- Stickers/emoji are rendered as AIM-style ASCII emoticons; photos, files and voice notes
+  appear as text labels ([photo], [file], [voice]).\n- Multiple saved accounts in `sessions\\`, a picker on the Sign On screen, and quick switching.
 - Local dialog cache, so startup does not hit the network for the chat list.
 - Time-skew tolerant: learns server time from replies (works on machines with a dead
   CMOS battery).
@@ -21,7 +23,7 @@ no .NET/Electron, MTProto 2.0 implemented from scratch.
 
 ## Not implemented yet
 
-- Media (photos, stickers, files), voice.
+- Inline media rendering (photos/stickers/files are shown as text labels for now) and audio playback.
 - Multiple accounts on the login screen (single saved session for now).
 - Live updates are replaced by polling open chats every ~4 seconds.
 

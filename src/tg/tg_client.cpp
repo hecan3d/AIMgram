@@ -3,6 +3,7 @@
 #include "tl.h"
 #include "crypto.h"
 #include "srp.h"
+#include "emoji.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -23,7 +24,98 @@ struct Maps {
 
 static void write_input_peer(TlWriter* w, int type, int64_t id, int64_t access);
 
-static int get_str(const uint8_t* p, int n, uint32_t c, const char* f, char* out, int cap)
+
+static void media_label(const uint8_t* p, int n, uint32_t ctor, char* out, int cap)
+{
+    const char* nm = tl_ctor_name(ctor);
+    out[0] = 0;
+    if (!strcmp(nm, "messageMediaPhoto")) { strcpy(out, "[photo]"); return; }
+    if (!strcmp(nm, "messageMediaWebPage")) { strcpy(out, "[link]"); return; }
+    if (!strcmp(nm, "messageMediaGeo") || !strcmp(nm, "messageMediaGeoLive")) { strcpy(out, "[location]"); return; }
+    if (!strcmp(nm, "messageMediaContact")) { strcpy(out, "[contact]"); return; }
+    if (!strcmp(nm, "messageMediaPoll")) { strcpy(out, "[poll]"); return; }
+    if (!strcmp(nm, "messageMediaDice")) { strcpy(out, "[dice]"); return; }
+    if (!strcmp(nm, "messageMediaGame")) { strcpy(out, "[game]"); return; }
+    if (!strcmp(nm, "messageMediaInvoice")) { strcpy(out, "[invoice]"); return; }
+    if (!strcmp(nm, "messageMediaStory")) { strcpy(out, "[story]"); return; }
+    if (!strcmp(nm, "messageMediaEmpty") || !strcmp(nm, "messageMediaUnsupported")) return;
+
+    if (!strcmp(nm, "messageMediaDocument")) {
+        TlVal doc, attrs;
+        if (tl_get(p, n, ctor, "document", &doc) == 0 && doc.kind == 4) {
+            char mime[96];
+            memset(mime, 0, sizeof(mime));
+            if (tl_get(doc.p, doc.len, doc.ctor, "mime_type", &attrs) == 0 && attrs.kind == 3) {
+                int l = attrs.len < 95 ? attrs.len : 95;
+                memcpy(mime, attrs.p, l);
+                mime[l] = 0;
+            }
+            if (tl_get(doc.p, doc.len, doc.ctor, "attributes", &attrs) == 0 && attrs.kind == 5) {
+                int idx = 0;
+                uint32_t ac;
+                const uint8_t* ap;
+                int al;
+                while (tl_vec_next(&attrs, &idx, &ac, &ap, &al)) {
+                    const char* an = tl_ctor_name(ac);
+                    if (!strcmp(an, "documentAttributeSticker")) {
+                        TlVal alt;
+                        char emo[64];
+                        emo[0] = 0;
+                        if (tl_get(ap, al, ac, "alt", &alt) == 0 && alt.kind == 3 && alt.len > 0) {
+                            int l = alt.len < 63 ? alt.len : 63;
+                            memcpy(emo, alt.p, l);
+                            emo[l] = 0;
+                            EmojiToText(emo, sizeof(emo));
+                            {
+                                int q;
+                                for (q = 0; emo[q]; q++)
+                                    if ((unsigned char)emo[q] >= 0x80) { emo[0] = 0; break; }
+                            }
+                        }
+                        if (emo[0]) _snprintf(out, cap - 1, "[sticker %s]", emo);
+                        else strcpy(out, "[sticker]");
+                        return;
+                    }
+                    if (!strcmp(an, "documentAttributeAnimated")) {
+                        char alt2[64];
+                        alt2[0] = 0;
+                        (void)alt2;
+                        /* check for stickers in other attributes first */
+                        continue;
+                    }
+                    if (!strcmp(an, "documentAttributeVideo")) { strcpy(out, "[video]"); return; }
+                    if (!strcmp(an, "documentAttributeAudio")) {
+                        TlVal voice;
+                        if (tl_get(ap, al, ac, "voice", &voice) == 0) strcpy(out, "[voice]");
+                        else strcpy(out, "[audio]");
+                        return;
+                    }
+                    if (!strcmp(an, "documentAttributeFilename")) {
+                        TlVal fn;
+                        char nm2[96];
+                        nm2[0] = 0;
+                        if (tl_get(ap, al, ac, "file_name", &fn) == 0 && fn.kind == 3 && fn.len > 0) {
+                            int l = fn.len < 95 ? fn.len : 95;
+                            memcpy(nm2, fn.p, l);
+                            nm2[l] = 0;
+                        }
+                        _snprintf(out, cap - 1, "[file %s]", nm2[0] ? nm2 : "?");
+                        return;
+                    }
+                }
+            }
+            if (!strcmp(mime, "application/x-tgsticker") || !strcmp(mime, "image/webp")) {
+                strcpy(out, "[sticker]");
+                return;
+            }
+            strcpy(out, "[file]");
+            return;
+        }
+        strcpy(out, "[file]");
+        return;
+    }
+    strcpy(out, "[media]");
+}static int get_str(const uint8_t* p, int n, uint32_t c, const char* f, char* out, int cap)
 {
     TlVal v;
     int sl;
@@ -329,16 +421,26 @@ int tg_fetch_dialogs(TgClient* c, TgDialog* out, int max, int* total, int folder
                     if (tl_vec_next(&vm, &mi2, &mc, &mp, &ml)) {
                         TlVal msg;
                         d->date = get_int(mp, ml, mc, "date", 0);
+                        TlVal mediav;
+                        int haveMedia = (tl_get(mp, ml, mc, "media", &mediav) == 0 && mediav.kind == 4);
+                        d->preview[0] = 0;
                         if (tl_get(mp, ml, mc, "message", &msg) == 0 && msg.kind == 3 && msg.len > 0) {
                             int sl = msg.len;
                             if (sl > (int)sizeof(d->preview) - 1) sl = (int)sizeof(d->preview) - 1;
                             memcpy(d->preview, msg.p, sl);
                             d->preview[sl] = 0;
-                        } else if (tl_get(mp, ml, mc, "media", &msg) == 0) {
-                            strcpy(d->preview, "[media]");
-                        } else {
-                            strcpy(d->preview, "[empty]");
+                            EmojiToText(d->preview, sizeof(d->preview));
                         }
+                        if (haveMedia) {
+                            char lab[128];
+                            media_label(mediav.p, mediav.len, mediav.ctor, lab, sizeof(lab));
+                            if (lab[0]) {
+                                if (d->preview[0])
+                                    strncat(d->preview, " ", sizeof(d->preview) - strlen(d->preview) - 1);
+                                strncat(d->preview, lab, sizeof(d->preview) - strlen(d->preview) - 1);
+                            }
+                        }
+                        if (!d->preview[0]) strcpy(d->preview, "[empty]");
                     }
                     midx++;
                 }
@@ -455,15 +557,27 @@ int tg_fetch_history(TgClient* c, int peer_type, int64_t peer_id, int64_t access
             msg->id = get_int(mp, ml, mc, "id", 0);
             msg->date = get_int(mp, ml, mc, "date", 0);
             msg->out = (tl_get(mp, ml, mc, "out", &v) == 0) ? 1 : 0;
-            if (tl_get(mp, ml, mc, "message", &v) == 0 && v.kind == 3 && v.len > 0) {
-                int sl = v.len;
-                if (sl > (int)sizeof(msg->text) - 1) sl = (int)sizeof(msg->text) - 1;
-                memcpy(msg->text, v.p, sl);
-                msg->text[sl] = 0;
-            } else if (tl_get(mp, ml, mc, "media", &v) == 0) {
-                strcpy(msg->text, "[media]");
-            } else {
-                strcpy(msg->text, "[empty]");
+            {
+                TlVal mediav;
+                int haveMedia = (tl_get(mp, ml, mc, "media", &mediav) == 0 && mediav.kind == 4);
+                msg->text[0] = 0;
+                if (tl_get(mp, ml, mc, "message", &v) == 0 && v.kind == 3 && v.len > 0) {
+                    int sl = v.len;
+                    if (sl > (int)sizeof(msg->text) - 1) sl = (int)sizeof(msg->text) - 1;
+                    memcpy(msg->text, v.p, sl);
+                    msg->text[sl] = 0;
+                    EmojiToText(msg->text, sizeof(msg->text));
+                }
+                if (haveMedia) {
+                    char lab[128];
+                    media_label(mediav.p, mediav.len, mediav.ctor, lab, sizeof(lab));
+                    if (lab[0]) {
+                        if (msg->text[0])
+                            strncat(msg->text, " ", sizeof(msg->text) - strlen(msg->text) - 1);
+                        strncat(msg->text, lab, sizeof(msg->text) - strlen(msg->text) - 1);
+                    }
+                }
+                if (!msg->text[0]) strcpy(msg->text, "[empty]");
             }
             if (tl_get(mp, ml, mc, "from_id", &v) == 0 && v.kind == 4) {
                 TlVal idv;
