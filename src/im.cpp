@@ -22,6 +22,9 @@ static ImWin g_im[MAX_IMS];
 static int   g_nIm = 0;
 static int   g_chatScroll[MAX_CONTACTS];
 static BOOL  g_chatStick[MAX_CONTACTS];
+static int   g_chatTotal[MAX_CONTACTS];
+static int   g_chatTotalW[MAX_CONTACTS];
+static int   g_chatTotalN[MAX_CONTACTS];
 static HWND  g_hLogin = 0;
 static WNDPROC g_oldEditProc = 0;
 static WCHAR g_iniPath[MAX_PATH];
@@ -52,25 +55,24 @@ static int ChatLineH(HDC dc)
 static int WrapChunk(HDC dc, const WCHAR* s, int maxw, WCHAR* out, int cap)
 {
     int n = lstrlenW(s);
-    int i, cut = 0;
+    int cut = 0, fit = 0;
     SIZE sz;
 
     if (n <= 0) { if (cap > 0) out[0] = 0; return 0; }
+    if (n > cap - 1) n = cap - 1;
 
-    for (i = 1; i <= n; i++) {
-        GetTextExtentPoint32W(dc, s, i, &sz);
-        if (sz.cx > maxw) {
-            cut = i - 1;
-            if (cut < 1) cut = 1;
-            {
-                int j;
-                for (j = cut; j > 0; j--) {
-                    if (s[j - 1] == L' ') { cut = j; break; }
-                }
-            }
-            break;
+    GetTextExtentExPointW(dc, s, n, maxw, &fit, NULL, &sz);
+    if (fit >= n) {
+        lstrcpynW(out, s, n + 1);
+        return n;
+    }
+    cut = fit;
+    if (cut < 1) cut = 1;
+    {
+        int j;
+        for (j = cut; j > 0; j--) {
+            if (s[j - 1] == L' ') { cut = j; break; }
         }
-        cut = i;
     }
     if (cut > cap - 1) cut = cap - 1;
     if (cut < 1) cut = 1;
@@ -215,14 +217,39 @@ static int DrawMedia(HDC dc, int x, int y, int maxw, Msg* m)
         dh = sh;
         if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
         if (dh > 170) { dw = dw * 170 / dh; dh = 170; }
+        if (dw <= 0 || dh <= 0) return y;
+
+        /* Scale once into a small bitmap, then just blit it on every repaint. */
+        if (!m->bmp || m->bmp_w != dw || m->bmp_h != dh) {
+            HDC cdc = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, dw, dh);
+            if (cdc && bmp) {
+                HGDIOBJ old = SelectObject(cdc, bmp);
+                if (hw > 0 && hh > 0)
+                    ((IPicture*)m->pic)->Render(cdc, 0, 0, dw, dh, 0, hh, hw, -hh, NULL);
+                SelectObject(cdc, old);
+                if (m->bmp) DeleteObject((HBITMAP)m->bmp);
+                m->bmp = bmp;
+                m->bmp_w = dw;
+                m->bmp_h = dh;
+            } else if (bmp) {
+                DeleteObject(bmp);
+            }
+            if (cdc) DeleteDC(cdc);
+        }
 
         {
             RECT r;
             SetRect(&r, x, y + 2, x + dw + 4, y + dh + 4);
             FillBevelThin(dc, r, FALSE);
         }
-        if (hw > 0 && hh > 0)
-            ((IPicture*)m->pic)->Render(dc, x + 2, y + 4, dw, dh, 0, hh, hw, -hh, NULL);
+        if (m->bmp) {
+            HDC cdc = CreateCompatibleDC(dc);
+            HGDIOBJ old = SelectObject(cdc, (HBITMAP)m->bmp);
+            BitBlt(dc, x + 2, y + 4, dw, dh, cdc, 0, 0, SRCCOPY);
+            SelectObject(cdc, old);
+            DeleteDC(cdc);
+        }
     }
     if (m->media_kind == 2) {
         RECT vr;
@@ -240,6 +267,21 @@ static int DrawMedia(HDC dc, int x, int y, int maxw, Msg* m)
     }
     return y + dh + 10;
 }
+
+void FreeMsgMedia(Msg* m)
+{
+    if (!m) return;
+    if (m->pic) {
+        ((IPicture*)m->pic)->Release();
+        m->pic = 0;
+    }
+    if (m->bmp) {
+        DeleteObject((HBITMAP)m->bmp);
+        m->bmp = 0;
+    }
+    m->bmp_w = m->bmp_h = 0;
+    m->img[0] = 0;
+}
 LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     int contact = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -253,7 +295,6 @@ LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HBITMAP bmp, ob;
         int i, y;
         int totalH, maxScroll, pageH;
-
         GetClientRect(hwnd, &cr);
         if (contact < 0 || contact >= g_nContacts) {
             EndPaint(hwnd, &ps);
@@ -268,7 +309,13 @@ LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetDCBrushColor(mem, C_LISTBG);
         FillRect(mem, &cr, (HBRUSH)GetStockObject(DC_BRUSH));
 
-        totalH = ChatTotalH(mem, cr.right - 16, contact);
+        if (g_chatTotalN[contact] != g_hist[contact].n ||
+            g_chatTotalW[contact] != cr.right - 16) {
+            g_chatTotal[contact] = ChatTotalH(mem, cr.right - 16, contact);
+            g_chatTotalW[contact] = cr.right - 16;
+            g_chatTotalN[contact] = g_hist[contact].n;
+        }
+        totalH = g_chatTotal[contact];
         pageH = cr.bottom;
         maxScroll = totalH - pageH;
         if (maxScroll < 0) maxScroll = 0;
@@ -278,12 +325,22 @@ LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_chatScroll[contact] < 0) g_chatScroll[contact] = 0;
 
         y = 8 - g_chatScroll[contact];
-        for (i = 0; i < g_hist[contact].n; i++) {
-            Msg* mm = &g_hist[contact].v[i];
-            y = DrawMessage(mem, 8, y, cr.right - 16, mm, TRUE);
-            if (mm->media_kind && mm->img[0])
-                y = DrawMedia(mem, 8, y, cr.right - 32, mm);
-            if (y > cr.bottom + 200) break;
+        {
+            int w = cr.right - 16;
+            int mw = cr.right - 32;
+            for (i = 0; i < g_hist[contact].n; i++) {
+                Msg* mm = &g_hist[contact].v[i];
+                int yEnd = DrawMessage(mem, 8, y, w, mm, FALSE);
+                int mh = MediaH(mm, mw);
+                if (yEnd + mh >= 0) {
+                    y = DrawMessage(mem, 8, y, w, mm, TRUE);
+                    if (mm->media_kind && mm->img[0])
+                        y = DrawMedia(mem, 8, y, mw, mm);
+                } else {
+                    y = yEnd + mh;
+                }
+                if (y > cr.bottom + 200) break;
+            }
         }
 
         BitBlt(dc, 0, 0, cr.right, cr.bottom, mem, 0, 0, SRCCOPY);

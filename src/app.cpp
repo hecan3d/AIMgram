@@ -1236,6 +1236,8 @@ int TgLoadHistory(int contact)
                          g_contacts[contact].tg_access, 50, m, 80, err, sizeof(err));
     if (n < 0) return 0;
 
+    for (i = 0; i < g_hist[contact].n; i++)
+        FreeMsgMedia(&g_hist[contact].v[i]);
     g_hist[contact].n = 0;
     for (i = n - 1; i >= 0; i--) {
         WCHAR from[64], text[1200];

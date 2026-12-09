@@ -64,7 +64,11 @@ struct Msg {
     int      media_w, media_h;
     char     img[260];        /* ANSI path to cached preview */
     void*    pic;             /* IPicture*, loaded lazily */
+    void*    bmp;             /* HBITMAP, scaled preview cache */
+    int      bmp_w, bmp_h;
 };
+
+void FreeMsgMedia(Msg* m);
 
 struct MsgList {
     Msg* v;
