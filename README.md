@@ -14,8 +14,9 @@ no .NET/Electron, MTProto 2.0 implemented from scratch.
   plus Auto (by OS). Theme affects palette, fonts, bevels, tabs and button style.
 - Minimize to tray, tray menu, balloon notifications.
 - Phone login with code and 2FA cloud password (SRP), or saved-session auto-login.
-- Stickers/emoji are rendered as AIM-style ASCII emoticons; photos, files and voice notes
-  appear as text labels ([photo], [file], [voice]).\n- Multiple saved accounts in `sessions\\`, a picker on the Sign On screen, and quick switching.
+- Stickers and emoji are rendered as AIM-style ASCII emoticons; photo and video
+  thumbnails are downloaded and shown inline, files/voice notes appear as text labels.
+- Multiple saved accounts in `sessions\`, a picker on the Sign On screen, and quick switching.
 - Local dialog cache, so startup does not hit the network for the chat list.
 - Time-skew tolerant: learns server time from replies (works on machines with a dead
   CMOS battery).
@@ -23,7 +24,7 @@ no .NET/Electron, MTProto 2.0 implemented from scratch.
 
 ## Not implemented yet
 
-- Inline media rendering (photos/stickers/files are shown as text labels for now) and audio playback.
+- Full-size media download / photo viewer (only thumbnails are fetched), audio playback.
 - Multiple accounts on the login screen (single saved session for now).
 - Live updates are replaced by polling open chats every ~4 seconds.
 

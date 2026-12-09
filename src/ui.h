@@ -60,6 +60,10 @@ struct Msg {
     SYSTEMTIME t;
     BOOL     out;
     BOOL     sys;
+    int      media_kind;      /* 0 none, 1 photo, 2 video */
+    int      media_w, media_h;
+    char     img[260];        /* ANSI path to cached preview */
+    void*    pic;             /* IPicture*, loaded lazily */
 };
 
 struct MsgList {

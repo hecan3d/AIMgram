@@ -3,6 +3,8 @@
 #include "tg/tg_client.h"
 #include <shellapi.h>
 #include <time.h>
+#include <ole2.h>
+#include <string.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -1226,7 +1228,7 @@ int TgLoadHistory(int contact)
 {
     static TgMsg m[80];
     char err[256];
-    int n, i;
+    int n, i, dl = 0;
 
     if (!g_useTelegram || contact < 0 || contact >= g_nContacts) return 0;
     if (!g_contacts[contact].tg_type) return 0;
@@ -1240,6 +1242,41 @@ int TgLoadHistory(int contact)
         U8toW(m[i].from, from, 64);
         U8toW(m[i].text, text, 1200);
         AddHistoryTime(contact, from, text, m[i].out, FALSE, m[i].date);
+        if (g_hist[contact].n > 0) {
+            Msg* mm = &g_hist[contact].v[g_hist[contact].n - 1];
+            mm->media_kind = m[i].media_kind;
+            mm->media_w = m[i].media_w;
+            mm->media_h = m[i].media_h;
+            mm->img[0] = 0;
+            mm->pic = 0;
+        }
+    }
+    /* Newest messages are at the bottom of the IM window, so fetch their
+       previews first; older ones stay as [photo]/[video] labels. */
+    for (i = 0; i < n; i++) {
+        Msg* mm;
+        char exeA[MAX_PATH], dirA[MAX_PATH], apath[MAX_PATH];
+
+        if (!(m[i].media_kind && m[i].thumb[0])) continue;
+        mm = &g_hist[contact].v[(n - 1) - i];
+        GetModuleFileNameA(NULL, exeA, MAX_PATH);
+        {
+            char* q = strrchr(exeA, '\\');
+            if (q) q[1] = 0;
+        }
+        lstrcpyA(dirA, exeA);
+        lstrcatA(dirA, "media_cache");
+        CreateDirectoryA(dirA, NULL);
+        wsprintfA(apath, "%s\\%I64d.jpg", dirA, (long long)m[i].media_id);
+        if (GetFileAttributesA(apath) != INVALID_FILE_ATTRIBUTES) {
+            lstrcpynA(mm->img, apath, sizeof(mm->img) - 1);
+        } else if (dl < 10) {
+            dl++;
+            if (tg_download_preview(&g_tg, &m[i], apath, err, sizeof(err)) == 0)
+                lstrcpynA(mm->img, apath, sizeof(mm->img) - 1);
+        }
+        if (!mm->img[0] && mm->text[0] == 0)
+            lstrcpynW(mm->text, m[i].media_kind == 2 ? L"[video]" : L"[photo]", 1200);
     }
     g_tg_last[contact] = n > 0 ? m[0].id : 0;
     return 1;
@@ -1285,7 +1322,10 @@ void TgPoll(void)
                 if (!m[k].out) incoming = TRUE;
             }
         }
-        if (changed) ImDeliver(i);
+        if (changed) {
+            TgLoadHistory(i);
+            ImDeliver(i);
+        }
     }
     if (incoming) SoundPlay(IDW_IMRCV);
     if (changed) RefreshBuddyList();
@@ -1410,6 +1450,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show)
     (void)hPrev; (void)cmd; (void)show;
 
     g_hInst = hInst;
+    OleInitialize(NULL);
     MakeDpiAware();
     UiInit();
     LoadThemeSetting();
@@ -1417,6 +1458,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show)
     RegisterAimClasses();
     if (TgInit()) {
         CreateMainWindow();
+        if (cmd && strstr(cmd, "-open ")) {
+            int idx = atoi(strstr(cmd, "-open ") + 6);
+            if (idx >= 0 && idx < g_nContacts) CreateImWindow(idx);
+        }
     } else {
         SeedContacts();
         CreateLoginWindow();
@@ -1428,5 +1473,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show)
     }
     TgShutdown();
     UiShutdown();
+    OleUninitialize();
     return (int)msg.wParam;
 }

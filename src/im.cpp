@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <shellapi.h>
+#include <olectl.h>
 
 #define MAX_IMS 8
 
@@ -81,7 +82,7 @@ static int WrapChunk(HDC dc, const WCHAR* s, int maxw, WCHAR* out, int cap)
 /* Draw one message, return new y. draw=FALSE only measures. */
 static int DrawMessage(HDC dc, int x, int y, int w, const Msg* m, BOOL draw)
 {
-    int lh = ChatLineH(dc);
+    int lh;
     WCHAR head[64];
 
     if (m->sys) {
@@ -97,6 +98,8 @@ static int DrawMessage(HDC dc, int x, int y, int w, const Msg* m, BOOL draw)
         return y + h + 6;
     }
 
+    SelectObject(dc, g_fChat);
+    lh = ChatLineH(dc);
     wsprintfW(head, L"[%02d:%02d] ", m->t.wHour, m->t.wMinute);
     {
         SIZE sh, sn;
@@ -138,6 +141,7 @@ static int DrawMessage(HDC dc, int x, int y, int w, const Msg* m, BOOL draw)
             int maxw = first ? firstW : (w - 14);
             int used;
             if (maxw < 40) maxw = 40;
+            SelectObject(dc, g_fChat);
             used = WrapChunk(dc, p, maxw, line, 1200);
             if (used <= 0) break;
             if (draw) {
@@ -155,16 +159,87 @@ static int DrawMessage(HDC dc, int x, int y, int w, const Msg* m, BOOL draw)
     }
 }
 
+static int MediaH(Msg* m, int maxw)
+{
+    int sw, sh, dw, dh;
+
+    if (!m->media_kind || !m->img[0]) return 0;
+    sw = m->media_w;
+    sh = m->media_h;
+    if (sw <= 0 || sh <= 0) { sw = 200; sh = 150; }
+    dw = sw;
+    dh = sh;
+    if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
+    if (dh > 170) { dw = dw * 170 / dh; dh = 170; }
+    return dh + 10;
+}
+
 static int ChatTotalH(HDC dc, int w, int contact)
 {
     int y = 8, i;
-    for (i = 0; i < g_hist[contact].n; i++)
+    for (i = 0; i < g_hist[contact].n; i++) {
         y = DrawMessage(dc, 8, y, w, &g_hist[contact].v[i], FALSE);
+        y += MediaH(&g_hist[contact].v[i], w - 16);
+    }
     return y + 8;
 }
 
 /* ------------------------------------------------------------------ chat window */
 
+static int DrawMedia(HDC dc, int x, int y, int maxw, Msg* m)
+{
+    WCHAR wp[MAX_PATH];
+    int sw, sh, dw, dh;
+
+    if (!m->media_kind || !m->img[0]) return y;
+    if (!m->pic) {
+        MultiByteToWideChar(CP_ACP, 0, m->img, -1, wp, MAX_PATH);
+        if (OleLoadPicturePath(wp, NULL, 0, 0, IID_IPicture, (void**)&m->pic) != S_OK) {
+            m->img[0] = 0;
+            return y;
+        }
+    }
+    {
+        long hw = 0, hh = 0;
+        ((IPicture*)m->pic)->get_Width(&hw);
+        ((IPicture*)m->pic)->get_Height(&hh);
+        sw = m->media_w;
+        sh = m->media_h;
+        if (sw <= 0 || sh <= 0) {
+            sw = (int)(hw * 96 / 2540);
+            sh = (int)(hh * 96 / 2540);
+        }
+        if (sw <= 0) sw = 200;
+        if (sh <= 0) sh = 150;
+        dw = sw;
+        dh = sh;
+        if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
+        if (dh > 170) { dw = dw * 170 / dh; dh = 170; }
+
+        {
+            RECT r;
+            SetRect(&r, x, y + 2, x + dw + 4, y + dh + 4);
+            FillBevelThin(dc, r, FALSE);
+        }
+        if (hw > 0 && hh > 0)
+            ((IPicture*)m->pic)->Render(dc, x + 2, y + 4, dw, dh, 0, hh, hw, -hh, NULL);
+    }
+    if (m->media_kind == 2) {
+        RECT vr;
+        SetRect(&vr, x + 4, y + 4, x + 52, y + 20);
+        HBRUSH b = CreateSolidBrush(RGB(0, 0, 0));
+        FillRect(dc, &vr, b);
+        DeleteObject(b);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        {
+            HGDIOBJ oldf = SelectObject(dc, g_fSmall);
+            DrawTextW(dc, L"VIDEO", -1, &vr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, oldf);
+        }
+    }
+    return y + dh + 10;
+}
 LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     int contact = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -204,7 +279,10 @@ LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         y = 8 - g_chatScroll[contact];
         for (i = 0; i < g_hist[contact].n; i++) {
-            y = DrawMessage(mem, 8, y, cr.right - 16, &g_hist[contact].v[i], TRUE);
+            Msg* mm = &g_hist[contact].v[i];
+            y = DrawMessage(mem, 8, y, cr.right - 16, mm, TRUE);
+            if (mm->media_kind && mm->img[0])
+                y = DrawMedia(mem, 8, y, cr.right - 32, mm);
             if (y > cr.bottom + 200) break;
         }
 
@@ -576,6 +654,9 @@ void CreateImWindow(int contact)
     for (i = 0; i < MAX_IMS; i++)
         if (!g_im[i].used) { slot = i; break; }
     if (slot < 0) slot = 0;
+
+    if (g_useTelegram && g_contacts[contact].tg_type)
+        TgLoadHistory(contact);
 
     ZeroMemory(&g_im[slot], sizeof(g_im[slot]));
     g_im[slot].contact = contact;

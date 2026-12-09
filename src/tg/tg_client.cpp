@@ -115,7 +115,109 @@ static void media_label(const uint8_t* p, int n, uint32_t ctor, char* out, int c
         return;
     }
     strcpy(out, "[media]");
-}static int get_str(const uint8_t* p, int n, uint32_t c, const char* f, char* out, int cap)
+}static int pick_thumb(const uint8_t* p, int n, uint32_t ctor, const char* field,
+                      char* type, int tcap, int* w, int* h, long long* size)
+{
+    TlVal vec;
+    int idx = 0;
+    uint32_t c;
+    const uint8_t* q;
+    int qn;
+    char best[8];
+    int bw = 0, bh = 0, found = 0;
+    long long bs = 0;
+
+    best[0] = 0;
+    if (tl_get(p, n, ctor, field, &vec) != 0 || vec.kind != 5) return -1;
+    while (tl_vec_next(&vec, &idx, &c, &q, &qn)) {
+        const char* nm = tl_ctor_name(c);
+        TlVal tv;
+        char t[8];
+        int tw = 0, th = 0, l;
+        long long sz = 0;
+
+        if (strcmp(nm, "photoSize") && strcmp(nm, "photoSizeProgressive")) continue;
+        if (tl_get(q, qn, c, "type", &tv) != 0 || tv.kind != 3) continue;
+        l = tv.len < 7 ? tv.len : 7;
+        memcpy(t, tv.p, l);
+        t[l] = 0;
+        if (tl_get(q, qn, c, "w", &tv) == 0) tw = (int)tv.i;
+        if (tl_get(q, qn, c, "h", &tv) == 0) th = (int)tv.i;
+        if (tl_get(q, qn, c, "size", &tv) == 0) sz = tv.i;
+        else if (tl_get(q, qn, c, "sizes", &tv) == 0 && tv.kind == 5 && tv.count > 0) {
+            uint32_t last = 0;
+            memcpy(&last, tv.elems + 4 * (tv.count - 1), 4);
+            sz = (long long)last;
+        }
+        if (!found) { strncpy(best, t, sizeof(best) - 1); best[sizeof(best) - 1] = 0; bw = tw; bh = th; bs = sz; found = 1; }
+        if (!strcmp(t, "m")) { strncpy(best, t, sizeof(best) - 1); best[sizeof(best) - 1] = 0; bw = tw; bh = th; bs = sz; break; }
+    }
+    if (!found) return -1;
+    strncpy(type, best, tcap - 1);
+    type[tcap - 1] = 0;
+    *w = bw; *h = bh; *size = bs;
+    return 0;
+}
+
+static void extract_media(const uint8_t* p, int n, uint32_t ctor, TgMsg* msg)
+{
+    const char* nm = tl_ctor_name(ctor);
+
+    if (!strcmp(nm, "messageMediaPhoto")) {
+        TlVal ph, v;
+        if (tl_get(p, n, ctor, "photo", &ph) == 0 && ph.kind == 4 &&
+            !strcmp(tl_ctor_name(ph.ctor), "photo")) {
+            if (tl_get(ph.p, ph.len, ph.ctor, "id", &v) == 0) msg->media_id = v.i;
+            if (tl_get(ph.p, ph.len, ph.ctor, "access_hash", &v) == 0) msg->media_access = v.i;
+            if (tl_get(ph.p, ph.len, ph.ctor, "dc_id", &v) == 0) msg->media_dc = (int)v.i;
+            if (tl_get(ph.p, ph.len, ph.ctor, "file_reference", &v) == 0 && v.kind == 3) {
+                int l = v.len > 128 ? 128 : v.len;
+                memcpy(msg->mref, v.p, l);
+                msg->mreflen = l;
+            }
+            msg->media_kind = 1;
+            if (pick_thumb(ph.p, ph.len, ph.ctor, "sizes", msg->thumb, sizeof(msg->thumb),
+                           &msg->media_w, &msg->media_h, &msg->media_size) != 0) {
+                msg->media_kind = 0;
+                msg->thumb[0] = 0;
+            }
+        }
+        return;
+    }
+
+    if (!strcmp(nm, "messageMediaDocument")) {
+        TlVal doc, v, attrs;
+        int isVideo = 0;
+        if (tl_get(p, n, ctor, "video", &v) == 0) isVideo = 1;
+        if (tl_get(p, n, ctor, "document", &doc) != 0 || doc.kind != 4 ||
+            strcmp(tl_ctor_name(doc.ctor), "document")) return;
+        if (tl_get(doc.p, doc.len, doc.ctor, "attributes", &attrs) == 0 && attrs.kind == 5) {
+            int idx = 0;
+            uint32_t ac;
+            const uint8_t* ap;
+            int al;
+            while (tl_vec_next(&attrs, &idx, &ac, &ap, &al)) {
+                if (!strcmp(tl_ctor_name(ac), "documentAttributeVideo")) { isVideo = 1; break; }
+            }
+        }
+        if (!isVideo) return;
+        msg->media_kind = 2;
+        if (tl_get(doc.p, doc.len, doc.ctor, "id", &v) == 0) msg->media_id = v.i;
+        if (tl_get(doc.p, doc.len, doc.ctor, "access_hash", &v) == 0) msg->media_access = v.i;
+        if (tl_get(doc.p, doc.len, doc.ctor, "dc_id", &v) == 0) msg->media_dc = (int)v.i;
+        if (tl_get(doc.p, doc.len, doc.ctor, "file_reference", &v) == 0 && v.kind == 3) {
+            int l = v.len > 128 ? 128 : v.len;
+            memcpy(msg->mref, v.p, l);
+            msg->mreflen = l;
+        }
+        if (pick_thumb(doc.p, doc.len, doc.ctor, "thumbs", msg->thumb, sizeof(msg->thumb),
+                       &msg->media_w, &msg->media_h, &msg->media_size) != 0) {
+            msg->thumb[0] = 0;
+        }
+    }
+}
+
+static int get_str(const uint8_t* p, int n, uint32_t c, const char* f, char* out, int cap)
 {
     TlVal v;
     int sl;
@@ -569,15 +671,18 @@ int tg_fetch_history(TgClient* c, int peer_type, int64_t peer_id, int64_t access
                     EmojiToText(msg->text, sizeof(msg->text));
                 }
                 if (haveMedia) {
-                    char lab[128];
-                    media_label(mediav.p, mediav.len, mediav.ctor, lab, sizeof(lab));
-                    if (lab[0]) {
-                        if (msg->text[0])
-                            strncat(msg->text, " ", sizeof(msg->text) - strlen(msg->text) - 1);
-                        strncat(msg->text, lab, sizeof(msg->text) - strlen(msg->text) - 1);
+                    extract_media(mediav.p, mediav.len, mediav.ctor, msg);
+                    if (!(msg->media_kind && msg->thumb[0])) {
+                        char lab[128];
+                        media_label(mediav.p, mediav.len, mediav.ctor, lab, sizeof(lab));
+                        if (lab[0]) {
+                            if (msg->text[0])
+                                strncat(msg->text, " ", sizeof(msg->text) - strlen(msg->text) - 1);
+                            strncat(msg->text, lab, sizeof(msg->text) - strlen(msg->text) - 1);
+                        }
                     }
                 }
-                if (!msg->text[0]) strcpy(msg->text, "[empty]");
+                if (!msg->text[0] && !(msg->media_kind && msg->thumb[0])) strcpy(msg->text, "[empty]");
             }
             if (tl_get(mp, ml, mc, "from_id", &v) == 0 && v.kind == 4) {
                 TlVal idv;
@@ -993,4 +1098,183 @@ void tg_session_update_name(const char* file, const char* name, const char* user
     }
     WritePrivateProfileStringA("account", "name", name, meta);
     WritePrivateProfileStringA("account", "username", username, meta);
+}
+static void write_init_for(TlWriter* w, int api_id)
+{
+    tw_u32(w, 0xda9b0d0d);
+    tw_i32(w, 236);
+    tw_u32(w, 0xc1cd5ea9);
+    tw_i32(w, 0);
+    tw_i32(w, api_id);
+    tw_str(w, "AIMTG", 5);
+    tw_str(w, "Windows", 7);
+    tw_str(w, "5.9.3797", 8);
+    tw_str(w, "en", 2);
+    tw_str(w, "", 0);
+    tw_str(w, "en", 2);
+}
+
+static int call_sess(MtpSession* s, int* inited, int api_id, TlWriter* w,
+                     uint8_t* resp, int max, int* rlen, char* err, int errlen)
+{
+    if (*inited) return mtp_session_call(s, w, resp, max, rlen, err, errlen);
+    {
+        TlWriter full;
+        full.n = 0;
+        write_init_for(&full, api_id);
+        tw_raw(&full, w->buf, w->n);
+        *inited = 1;
+        return mtp_session_call(s, &full, resp, max, rlen, err, errlen);
+    }
+}
+
+struct FileCtx {
+    int dc;
+    int inited;
+    MtpSession s;
+};
+
+static FileCtx g_file[3];
+
+static int dc_ip(int dc, char* out)
+{
+    static const char* ips[] = { "", "149.154.175.50", "149.154.167.51",
+                                 "149.154.175.100", "149.154.167.91", "91.108.56.130" };
+    if (dc < 1 || dc > 5) return 0;
+    strcpy(out, ips[dc]);
+    return 1;
+}
+
+static FileCtx* get_file_ctx(TgClient* c, int dc, char* err, int errlen)
+{
+    int i;
+    char ip[32];
+    MtpAuth fa;
+    FileCtx* fc = 0;
+    static uint8_t resp[1 << 16];
+
+    for (i = 0; i < 3; i++) if (g_file[i].dc == dc) return &g_file[i];
+    if (!dc_ip(dc, ip)) { strcpy(err, "unknown dc"); return 0; }
+    if (mtp_handshake_mode(ip, 443, dc, 1, &fa, err, errlen) != 0) return 0;
+
+    for (i = 0; i < 3; i++) if (!g_file[i].dc) { fc = &g_file[i]; break; }
+    if (!fc) fc = &g_file[0];
+    memset(&fc->s, 0, sizeof(fc->s));
+    if (mtp_session_open(&fc->s, ip, 443, dc, 1, &fa, err, errlen) != 0) return 0;
+    fc->dc = dc;
+    fc->inited = 0;
+
+    {
+        TlWriter w;
+        int rlen = 0;
+        uint32_t ctor;
+        const uint8_t* p;
+        int plen;
+        TlVal idv, bv;
+        int64_t eid = 0;
+        const uint8_t* eb = 0;
+        int ebl = 0;
+
+        w.n = 0;
+        tw_u32(&w, 0xe5bfffcd);      /* auth.exportAuthorization */
+        tw_i32(&w, dc);
+        if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) return 0;
+        if (err_or_ok(resp, rlen, err, errlen)) return 0;
+        if (split_body(resp, rlen, &ctor, &p, &plen) != 0) return 0;
+        if (tl_get(p, plen, ctor, "id", &idv) != 0) return 0;
+        if (tl_get(p, plen, ctor, "bytes", &bv) != 0 || bv.kind != 3) return 0;
+        eid = idv.i;
+        eb = bv.p;
+        ebl = bv.len;
+
+        w.n = 0;
+        tw_u32(&w, 0xa57a7dad);      /* auth.importAuthorization */
+        tw_i64(&w, eid);
+        tw_str(&w, eb, ebl);
+        if (call_sess(&fc->s, &fc->inited, c->api_id, &w, resp, sizeof(resp), &rlen,
+                      err, errlen) != 0) return 0;
+        if (err_or_ok(resp, rlen, err, errlen)) return 0;
+    }
+    return fc;
+}
+
+int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err, int errlen)
+{
+    static uint8_t resp[1 << 19];
+    TlWriter w;
+    FILE* f;
+    long long off = 0;
+    int total = 0;
+    int rlen, limit = 128 * 1024;
+    uint32_t ctor;
+    const uint8_t* p;
+    int plen;
+    FileCtx* fc = 0;
+    int dc;
+
+    if (!m->media_id || !m->thumb[0]) { strcpy(err, "no preview"); return -1; }
+    f = fopen(path, "wb");
+    if (!f) { strcpy(err, "cannot create preview file"); return -1; }
+
+    dc = m->media_dc ? m->media_dc : c->auth.dc;
+    if (dc != c->auth.dc) {
+        fc = get_file_ctx(c, dc, err, errlen);
+        if (!fc) { fclose(f); return -1; }
+    }
+
+    while (off < (m->media_size > 0 ? m->media_size : 2000000LL) && total < 4 * 1024 * 1024) {
+        w.n = 0;
+        tw_u32(&w, 0xbe5335be);              /* upload.getFile */
+        tw_i32(&w, 1);                       /* precise */
+        if (m->media_kind == 1) tw_u32(&w, 0x40181ffe);   /* inputPhotoFileLocation */
+        else tw_u32(&w, 0xbad07584);         /* inputDocumentFileLocation */
+        tw_i64(&w, m->media_id);
+        tw_i64(&w, m->media_access);
+        tw_str(&w, m->mref, m->mreflen);
+        tw_str(&w, m->thumb, (int)strlen(m->thumb));
+        tw_i64(&w, off);
+        tw_i32(&w, limit);
+        if (fc != 0) {
+            if (call_sess(&fc->s, &fc->inited, c->api_id, &w, resp, sizeof(resp), &rlen,
+                          err, errlen) != 0) { fclose(f); remove(path); return -1; }
+        } else {
+            if (call(c, &w, resp, sizeof(resp), &rlen, err, errlen) != 0) {
+                fclose(f); remove(path); return -1;
+            }
+        }
+        if (err_or_ok(resp, rlen, err, errlen)) { fclose(f); remove(path); return -1; }
+        if (split_body(resp, rlen, &ctor, &p, &plen) != 0) { fclose(f); remove(path); return -1; }
+        if (ctor == 0xf18cda44) { strcpy(err, "cdn file not supported"); fclose(f); remove(path); return -1; }
+        if (ctor != 0x096a18d5) { sprintf(err, "unexpected file %08x", ctor); fclose(f); remove(path); return -1; }
+        if (getenv("MTP_DEBUG")) { fprintf(stderr, "file ctor=%08x plen=%d\n", ctor, plen); fflush(stderr); }
+        {
+            const uint8_t* q = p;
+            int n = plen;
+            uint32_t tctor;
+            int tl, l;
+            if (n < 8) break;
+            memcpy(&tctor, q, 4);
+            if (tl_obj_len(q + 4, n - 4, tctor, &tl) != 0) break;
+            q += 4 + tl;
+            n -= 4 + tl;
+            if (n < 5) break;
+            q += 4; n -= 4;              /* mtime */
+            l = q[0];
+            if (l < 254) { q++; n--; }
+            else {
+                if (n < 4) break;
+                l = q[1] | (q[2] << 8) | (q[3] << 16);
+                q += 4; n -= 4;
+            }
+            if (l <= 0 || l > n) break;
+            if (getenv("MTP_DEBUG")) { fprintf(stderr, "chunk %d at %I64d\n", l, off); fflush(stderr); }
+            fwrite(q, 1, l, f);
+            total += l;
+            off += l;
+            if (l < limit) break;
+        }
+    }
+    fclose(f);
+    if (total <= 0) { remove(path); strcpy(err, "empty preview"); return -1; }
+    return 0;
 }

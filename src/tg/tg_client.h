@@ -29,6 +29,15 @@ struct TgMsg {
     int64_t from_id;
     char from[96];
     char text[2048];
+    int media_kind;          /* 0 none, 1 photo, 2 video */
+    int media_w, media_h;
+    int64_t media_id;
+    int64_t media_access;
+    int media_dc;
+    unsigned char mref[128];
+    int mreflen;
+    char thumb[8];
+    long long media_size;
 };
 
 struct TgClient {
@@ -71,6 +80,7 @@ int tg_fetch_history(TgClient* c, int peer_type, int64_t peer_id, int64_t access
                      int limit, TgMsg* out, int max, char* err, int errlen);
 int tg_send_text(TgClient* c, int peer_type, int64_t peer_id, int64_t access,
                  const char* text, char* err, int errlen);
+int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err, int errlen);
 int tg_fetch_self(TgClient* c, char* err, int errlen);
 int tg_login_send(TgClient* c, const char* sessfile, int api_id, const char* api_hash,
                   const char* phone, char* code_hash, int cap, char* err, int errlen);
