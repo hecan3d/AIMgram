@@ -1249,8 +1249,22 @@ int TgLoadHistory(int contact)
             mm->media_kind = m[i].media_kind;
             mm->media_w = m[i].media_w;
             mm->media_h = m[i].media_h;
+            mm->media_id = m[i].media_id;
+            mm->media_access = m[i].media_access;
+            mm->media_dc = m[i].media_dc;
+            mm->mref = 0;
+            mm->mreflen = 0;
+            if (m[i].mreflen > 0) {
+                mm->mref = (unsigned char*)malloc(m[i].mreflen);
+                if (mm->mref) {
+                    memcpy(mm->mref, m[i].mref, m[i].mreflen);
+                    mm->mreflen = m[i].mreflen;
+                }
+            }
             mm->img[0] = 0;
             mm->pic = 0;
+            mm->bmp = 0;
+            mm->bmp_w = mm->bmp_h = 0;
         }
     }
     /* Newest messages are at the bottom of the IM window, so fetch their
@@ -1282,6 +1296,35 @@ int TgLoadHistory(int contact)
     }
     g_tg_last[contact] = n > 0 ? m[0].id : 0;
     return 1;
+}
+
+int TgSaveFullImage(int contact, int msgIndex, char* out, int cap)
+{
+    char exeA[MAX_PATH], dirA[MAX_PATH], apath[MAX_PATH], err[256];
+    Msg* m;
+
+    if (!g_useTelegram || contact < 0 || contact >= g_nContacts) return -1;
+    if (msgIndex < 0 || msgIndex >= g_hist[contact].n) return -1;
+    m = &g_hist[contact].v[msgIndex];
+    if (!m->media_id || !m->media_kind) return -1;
+
+    GetModuleFileNameA(NULL, exeA, MAX_PATH);
+    {
+        char* q = strrchr(exeA, '\\');
+        if (q) q[1] = 0;
+    }
+    lstrcpyA(dirA, exeA);
+    lstrcatA(dirA, "media_cache");
+    CreateDirectoryA(dirA, NULL);
+    wsprintfA(apath, "%s\\%I64d_big.jpg", dirA, (long long)m->media_id);
+    if (GetFileAttributesA(apath) == INVALID_FILE_ATTRIBUTES) {
+        if (tg_download_full(&g_tg, m->media_kind, m->media_id, m->media_access,
+                             m->media_dc, m->mref, m->mreflen, apath,
+                             err, sizeof(err)) != 0)
+            return -1;
+    }
+    lstrcpynA(out, apath, cap);
+    return 0;
 }
 
 int TgSend(int contact, const WCHAR* text)
@@ -1413,6 +1456,12 @@ void RegisterAimClasses(void)
     wc.lpfnWndProc = ChatWndProc;
     wc.lpszClassName = L"AimChat";
     wc.hbrBackground = NULL;
+    RegisterClassExW(&wc);
+
+    wc.style = 0;
+    wc.lpfnWndProc = ImageViewProc;
+    wc.lpszClassName = L"AimView";
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     RegisterClassExW(&wc);
 
     wc.style = 0;

@@ -161,11 +161,13 @@ static int DrawMessage(HDC dc, int x, int y, int w, const Msg* m, BOOL draw)
     }
 }
 
-static int MediaH(Msg* m, int maxw)
+static void MediaScale(Msg* m, int maxw, int* pw, int* ph)
 {
     int sw, sh, dw, dh;
 
-    if (!m->media_kind || !m->img[0]) return 0;
+    *pw = 0;
+    *ph = 0;
+    if (!m->media_kind || !m->img[0]) return;
     sw = m->media_w;
     sh = m->media_h;
     if (sw <= 0 || sh <= 0) { sw = 200; sh = 150; }
@@ -173,7 +175,15 @@ static int MediaH(Msg* m, int maxw)
     dh = sh;
     if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
     if (dh > 170) { dw = dw * 170 / dh; dh = 170; }
-    return dh + 10;
+    *pw = dw;
+    *ph = dh;
+}
+
+static int MediaH(Msg* m, int maxw)
+{
+    int dw, dh;
+    MediaScale(m, maxw, &dw, &dh);
+    return dh ? dh + 10 : 0;
 }
 
 static int ChatTotalH(HDC dc, int w, int contact)
@@ -279,14 +289,204 @@ void FreeMsgMedia(Msg* m)
         DeleteObject((HBITMAP)m->bmp);
         m->bmp = 0;
     }
+    if (m->mref) {
+        free(m->mref);
+        m->mref = 0;
+    }
+    m->mreflen = 0;
     m->bmp_w = m->bmp_h = 0;
     m->img[0] = 0;
+}
+
+/* ---------------- photo viewer ---------------- */
+
+struct ViewWin {
+    IPicture* pic;
+    int w, h;
+    long hw, hh;
+};
+
+static void ViewDraw(HWND hwnd, HDC dc, ViewWin* v)
+{
+    RECT cr;
+    int cw, ch, dw, dh, x, y;
+
+    GetClientRect(hwnd, &cr);
+    cw = cr.right;
+    ch = cr.bottom;
+    {
+        HBRUSH b = CreateSolidBrush(RGB(32, 32, 32));
+        FillRect(dc, &cr, b);
+        DeleteObject(b);
+    }
+    if (!v || !v->pic || v->hw <= 0 || v->hh <= 0) return;
+    dw = v->w;
+    dh = v->h;
+    if (dw > cw) { dh = dh * cw / dw; dw = cw; }
+    if (dh > ch) { dw = dw * ch / dh; dh = ch; }
+    if (dw < 1 || dh < 1) return;
+    x = (cw - dw) / 2;
+    y = (ch - dh) / 2;
+    v->pic->Render(dc, x, y, dw, dh, 0, v->hh, v->hw, -v->hh, NULL);
+}
+
+LRESULT CALLBACK ImageViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    ViewWin* v = (ViewWin*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        ViewDraw(hwnd, dc, v);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_SIZE:
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    case WM_LBUTTONDOWN:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) DestroyWindow(hwnd);
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (v) {
+            if (v->pic) v->pic->Release();
+            free(v);
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void CreateImageViewer(int contact, int msgIndex)
+{
+    Msg* m;
+    ViewWin* v;
+    HWND h;
+    char path[MAX_PATH];
+    WCHAR wpath[MAX_PATH], title[200];
+    RECT wa, r;
+    int dw, dh, maxw, maxh;
+
+    if (contact < 0 || contact >= g_nContacts) return;
+    if (msgIndex < 0 || msgIndex >= g_hist[contact].n) return;
+    m = &g_hist[contact].v[msgIndex];
+    if (!m->media_kind || !m->img[0]) return;
+
+    SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    if (TgSaveFullImage(contact, msgIndex, path, sizeof(path)) != 0)
+        lstrcpynA(path, m->img, sizeof(path));
+    SetCursor(LoadCursorW(NULL, IDC_ARROW));
+
+    MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH);
+    v = (ViewWin*)calloc(1, sizeof(ViewWin));
+    if (!v) return;
+    if (OleLoadPicturePath(wpath, NULL, 0, 0, IID_IPicture, (void**)&v->pic) != S_OK) {
+        free(v);
+        return;
+    }
+    v->pic->get_Width(&v->hw);
+    v->pic->get_Height(&v->hh);
+    v->w = (int)(v->hw * 96 / 2540);
+    v->h = (int)(v->hh * 96 / 2540);
+    if (v->w <= 0) v->w = 320;
+    if (v->h <= 0) v->h = 240;
+
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    maxw = (wa.right - wa.left) * 9 / 10;
+    maxh = (wa.bottom - wa.top) * 9 / 10;
+    dw = v->w;
+    dh = v->h;
+    if (dw > maxw) { dh = dh * maxw / dw; dw = maxw; }
+    if (dh > maxh) { dw = dw * maxh / dh; dh = maxh; }
+    if (dw < 160) dw = 160;
+    if (dh < 120) dh = 120;
+
+    wsprintfW(title, L"%s - AIMgram photo", g_contacts[contact].name);
+    SetRect(&r, 0, 0, dw, dh);
+    AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, FALSE, 0);
+    h = CreateWindowExW(0, L"AimView", title,
+                        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                        wa.left + ((wa.right - wa.left) - (r.right - r.left)) / 2,
+                        wa.top + ((wa.bottom - wa.top) - (r.bottom - r.top)) / 2,
+                        r.right - r.left, r.bottom - r.top,
+                        NULL, NULL, g_hInst, v);
+    if (!h) {
+        v->pic->Release();
+        free(v);
+        return;
+    }
+    ShowWindow(h, SW_SHOW);
+    UpdateWindow(h);
+}
+
+static int ChatHitImage(HWND hwnd, int contact, int mx, int my)
+{
+    RECT cr;
+    HDC dc;
+    int y, i, w, mw;
+
+    if (contact < 0 || contact >= g_nContacts) return -1;
+    GetClientRect(hwnd, &cr);
+    w = cr.right - 16;
+    mw = cr.right - 32;
+    dc = GetDC(hwnd);
+    y = 8 - g_chatScroll[contact];
+    for (i = 0; i < g_hist[contact].n; i++) {
+        Msg* m = &g_hist[contact].v[i];
+        int yEnd = DrawMessage(dc, 8, y, w, m, FALSE);
+        int dw, dh;
+        MediaScale(m, mw, &dw, &dh);
+        if (m->img[0] && dw > 0 &&
+            mx >= 8 && mx < 8 + dw + 4 &&
+            my >= yEnd && my < yEnd + dh + 10) {
+            ReleaseDC(hwnd, dc);
+            return i;
+        }
+        y = yEnd + dh + 10;
+        if (y > cr.bottom + 200) break;
+    }
+    ReleaseDC(hwnd, dc);
+    return -1;
 }
 LRESULT CALLBACK ChatWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     int contact = (int)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
     switch (msg) {
+    case WM_LBUTTONDOWN: {
+        static DWORD lastTick = 0;
+        static int lastIdx = -1;
+        int idx = ChatHitImage(hwnd, contact, (int)(short)LOWORD(lp),
+                               (int)(short)HIWORD(lp));
+        if (idx >= 0) {
+            DWORD now = GetTickCount();
+            if (idx == lastIdx && now - lastTick <= 500) {
+                lastIdx = -1;
+                CreateImageViewer(contact, idx);
+            } else {
+                lastIdx = idx;
+                lastTick = now;
+            }
+        } else {
+            lastIdx = -1;
+        }
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);

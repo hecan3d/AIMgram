@@ -66,6 +66,11 @@ struct Msg {
     void*    pic;             /* IPicture*, loaded lazily */
     void*    bmp;             /* HBITMAP, scaled preview cache */
     int      bmp_w, bmp_h;
+    long long media_id;       /* for full-size download */
+    long long media_access;
+    int      media_dc;
+    unsigned char* mref;
+    int      mreflen;
 };
 
 void FreeMsgMedia(Msg* m);
@@ -130,6 +135,8 @@ void BuddyChanged(void);
 
 /* im.cpp */
 void CreateImWindow(int contact);
+void CreateImageViewer(int contact, int msgIndex);
+LRESULT CALLBACK ImageViewProc(HWND, UINT, WPARAM, LPARAM);
 void CreateLoginWindow(void);
 void CreateWizard(HWND parent);
 LRESULT CALLBACK WizardProc(HWND, UINT, WPARAM, LPARAM);
@@ -147,6 +154,7 @@ void TgRefresh(void);
 void TgShutdown(void);
 void TgShutdown(void);
 int  TgLoadHistory(int contact);
+int  TgSaveFullImage(int contact, int msgIndex, char* out, int cap);
 int  TgSend(int contact, const WCHAR* text);
 void TgPoll(void);
 

@@ -81,6 +81,9 @@ int tg_fetch_history(TgClient* c, int peer_type, int64_t peer_id, int64_t access
 int tg_send_text(TgClient* c, int peer_type, int64_t peer_id, int64_t access,
                  const char* text, char* err, int errlen);
 int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err, int errlen);
+int tg_download_full(TgClient* c, int kind, int64_t id, int64_t access, int dc,
+                     const unsigned char* ref, int reflen,
+                     const char* path, char* err, int errlen);
 int tg_fetch_self(TgClient* c, char* err, int errlen);
 int tg_login_send(TgClient* c, const char* sessfile, int api_id, const char* api_hash,
                   const char* phone, char* code_hash, int cap, char* err, int errlen);

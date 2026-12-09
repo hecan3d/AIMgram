@@ -1198,7 +1198,9 @@ static FileCtx* get_file_ctx(TgClient* c, int dc, char* err, int errlen)
     return fc;
 }
 
-int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err, int errlen)
+static int download_file(TgClient* c, int kind, int64_t id, int64_t access, int dc0,
+                         const unsigned char* ref, int reflen, const char* thumb,
+                         long long fsize, const char* path, char* err, int errlen)
 {
     static uint8_t resp[1 << 19];
     TlWriter w;
@@ -1212,26 +1214,26 @@ int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err
     FileCtx* fc = 0;
     int dc;
 
-    if (!m->media_id || !m->thumb[0]) { strcpy(err, "no preview"); return -1; }
+    if (!id || !thumb || !thumb[0]) { strcpy(err, "no preview"); return -1; }
     f = fopen(path, "wb");
     if (!f) { strcpy(err, "cannot create preview file"); return -1; }
 
-    dc = m->media_dc ? m->media_dc : c->auth.dc;
+    dc = dc0 ? dc0 : c->auth.dc;
     if (dc != c->auth.dc) {
         fc = get_file_ctx(c, dc, err, errlen);
         if (!fc) { fclose(f); return -1; }
     }
 
-    while (off < (m->media_size > 0 ? m->media_size : 2000000LL) && total < 4 * 1024 * 1024) {
+    while (off < (fsize > 0 ? fsize : 2000000LL) && total < 4 * 1024 * 1024) {
         w.n = 0;
         tw_u32(&w, 0xbe5335be);              /* upload.getFile */
         tw_i32(&w, 1);                       /* precise */
-        if (m->media_kind == 1) tw_u32(&w, 0x40181ffe);   /* inputPhotoFileLocation */
+        if (kind == 1) tw_u32(&w, 0x40181ffe);   /* inputPhotoFileLocation */
         else tw_u32(&w, 0xbad07584);         /* inputDocumentFileLocation */
-        tw_i64(&w, m->media_id);
-        tw_i64(&w, m->media_access);
-        tw_str(&w, m->mref, m->mreflen);
-        tw_str(&w, m->thumb, (int)strlen(m->thumb));
+        tw_i64(&w, id);
+        tw_i64(&w, access);
+        tw_str(&w, ref, reflen);
+        tw_str(&w, thumb, (int)strlen(thumb));
         tw_i64(&w, off);
         tw_i32(&w, limit);
         if (fc != 0) {
@@ -1277,4 +1279,29 @@ int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err
     fclose(f);
     if (total <= 0) { remove(path); strcpy(err, "empty preview"); return -1; }
     return 0;
+}
+
+int tg_download_preview(TgClient* c, const TgMsg* m, const char* path, char* err, int errlen)
+{
+    return download_file(c, m->media_kind, m->media_id, m->media_access, m->media_dc,
+                         m->mref, m->mreflen, m->thumb, m->media_size, path, err, errlen);
+}
+
+int tg_download_full(TgClient* c, int kind, int64_t id, int64_t access, int dc,
+                     const unsigned char* ref, int reflen,
+                     const char* path, char* err, int errlen)
+{
+    static const char* photo_sizes[] = { "y", "x", "", "m" };
+    static const char* video_sizes[] = { "y", "x", "m" };
+    const char** sizes = kind == 1 ? photo_sizes : video_sizes;
+    int n = kind == 1 ? 4 : 3;
+    int i;
+
+    if (!id) { strcpy(err, "no media"); return -1; }
+    for (i = 0; i < n; i++) {
+        if (download_file(c, kind, id, access, dc, ref, reflen, sizes[i], 0,
+                          path, err, errlen) == 0)
+            return 0;
+    }
+    return -1;
 }
